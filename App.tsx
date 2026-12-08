@@ -1,4 +1,6 @@
 
+import { splitTranscriptIntoSegments, buildWorkItemDedupKey } from "./server/ai/transcriptSegments";
+import type { AnalysisReport } from "./server/ai/segmentedAnalysis";
 import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { WorkItem, WorkItemType, Priority, Risk, CreateWorkItemArgs, UpdateWorkItemArgs, AppMode, SavedTranscript, ADOConfig, FilterState, FilterArgs, VisualArgs, DeleteArgs, SwitchModeArgs, FIBONACCI_SEQUENCE, SearchMode, PushedItemLog, ContextSource, WorkItemContextTrace } from './types';
 import { geminiLive, SessionType, DEFAULT_CONTEXT_POLICY_CONFIG, sanitizeContextPolicyConfig, type AiDiagnosticsSnapshot, type AiProviderCatalog, type ContextPolicyConfig } from './services/geminiLiveService';
@@ -229,6 +231,17 @@ const formatProviderDisplayName = (providerId: string): string => {
 const formatReasoningEffortLabel = (value: OpenAiReasoningEffort): string =>
   value.toUpperCase();
 
+interface AnalysisNotice {
+  source: string;
+  parts: number;
+  partsDone: number;
+  created: number;
+  updated: number;
+  duplicatesMerged: number;
+  splitRetries: number;
+  warnings: string[];
+}
+
 const ANALYSIS_MIN_SEGMENT_CHARS = 120;
 const ANALYSIS_CARRYOVER_MAX_CHARS = 18_000;
 
@@ -281,6 +294,8 @@ export default function App() {
   });
   const [error, setError] = useState<string | null>(null);
   const [isAnalyzingMeeting, setIsAnalyzingMeeting] = useState(false); 
+  const [analysisProgress, setAnalysisProgress] = useState<{ current: number; total: number; label?: string } | null>(null);
+  const [analysisNotice, setAnalysisNotice] = useState<AnalysisNotice | null>(null);
   const [savedTranscripts, setSavedTranscripts] = useState<SavedTranscript[]>(() => {
       try {
           const saved = localStorage.getItem('semantic_lens_saved_transcripts');
@@ -624,6 +639,8 @@ export default function App() {
     };
     
     setItems(prev => [...prev, newItem]);
+    // Keep the ref current right away so multi-part analysis sees items from earlier parts.
+    itemsRef.current = [...itemsRef.current, newItem];
     if (mode === AppMode.GROOMING) { setFocusedItemId(newItem.id); setFocusedField('description'); }
     return `Created ${newItem.type} titled "${newItem.title}"`;
   }, [mode]);
@@ -1031,6 +1048,103 @@ export default function App() {
       (window as any)._batchIdMap = new Map();
   }, []);
 
+  /**
+   * Analyses text one part at a time (long transcripts are split, never cut),
+   * applies the resulting work items, de-duplicates against the board, and
+   * reports visibly if anything was cut off or could not be added.
+   */
+  const analyzeTextInParts = async (
+      text: string,
+      options: { carryoverOnNoItems?: boolean; sourceLabel?: string } = {},
+  ): Promise<{ created: number; failed: boolean }> => {
+      const parts = splitTranscriptIntoSegments(text);
+      if (parts.length === 0) return { created: 0, failed: false };
+      setIsAnalyzingMeeting(true);
+      const totals: AnalysisNotice = {
+          source: options.sourceLabel || 'Transcript',
+          parts: parts.length,
+          partsDone: 0,
+          created: 0,
+          updated: 0,
+          duplicatesMerged: 0,
+          splitRetries: 0,
+          warnings: [],
+      };
+      let anyMutations = false;
+      let failed = false;
+      try {
+          if (writerUnavailableMessage) {
+              throw new Error(writerUnavailableMessage);
+          }
+          for (let index = 0; index < parts.length; index += 1) {
+              setAnalysisProgress({ current: index + 1, total: parts.length, label: options.sourceLabel });
+              (window as any)._batchIdMap = new Map();
+              const tempIdMap: Map<string, string> = (window as any)._batchIdMap;
+              const projectContext = itemsRef.current.map(i => `ID:${i.id} Type:${i.type} Title:"${i.title}"`).join('\n');
+              const activeSources = contextSourcesRef.current.filter(src => src.enabled);
+              let result: { toolCalls: any[]; analysisReport: AnalysisReport | null };
+              try {
+                  result = await geminiLive.analyzeMeetingTranscriptWithReport(parts[index], projectContext, activeSources);
+              } catch (partError: any) {
+                  const remaining = parts.slice(index).join('\n');
+                  transcriptCarryoverRef.current = remaining;
+                  failed = true;
+                  totals.warnings.push(`Part ${index + 1} of ${parts.length} failed (${partError?.message || 'unknown error'}). Parts ${index + 1}-${parts.length} were not analysed; they are kept and will be retried on the next analysis.`);
+                  break;
+              }
+              const toolCalls = result.toolCalls || [];
+              if (hasWorkItemMutations(toolCalls)) anyMutations = true;
+              const report = result.analysisReport;
+              if (report) {
+                  totals.duplicatesMerged += report.duplicatesMerged;
+                  totals.splitRetries += report.splitRetries;
+                  for (const warning of report.warnings) {
+                      totals.warnings.push(parts.length > 1 ? `Part ${index + 1} of ${parts.length}: ${warning.message}` : warning.message);
+                  }
+              }
+              const provider = providerSelectionRef.current.writer;
+              for (const call of toolCalls) {
+                  const tools = latestRef.current;
+                  const contextTrace = buildContextTrace(call.name, provider, call.metadata);
+                  if (call.name === 'createWorkItem') {
+                      const args = call.args as CreateWorkItemArgs;
+                      const key = buildWorkItemDedupKey(args.type, args.title);
+                      const existing = itemsRef.current.find(item => buildWorkItemDedupKey(item.type, item.title) === key);
+                      if (existing) {
+                          if (args.tempId) tempIdMap.set(args.tempId, existing.id);
+                          totals.duplicatesMerged += 1;
+                          continue;
+                      }
+                      await tools.createWorkItem(args, contextTrace);
+                      totals.created += 1;
+                  } else if (call.name === 'updateWorkItem') {
+                      await tools.updateWorkItem(call.args as UpdateWorkItemArgs, contextTrace);
+                      totals.updated += 1;
+                  }
+              }
+              totals.partsDone = index + 1;
+          }
+          if (!failed) {
+              transcriptCarryoverRef.current = options.carryoverOnNoItems && !anyMutations
+                  ? trimToMaxChars(text, ANALYSIS_CARRYOVER_MAX_CHARS)
+                  : "";
+          }
+      } catch (e: any) {
+          console.error(e);
+          failed = true;
+          transcriptCarryoverRef.current = text;
+          totals.warnings.push(e?.message || 'Writer analysis failed.');
+          setError(e?.message || 'Writer analysis failed.');
+      } finally {
+          setIsAnalyzingMeeting(false);
+          setAnalysisProgress(null);
+      }
+      if (parts.length > 1 || totals.warnings.length > 0 || totals.duplicatesMerged > 0) {
+          setAnalysisNotice(totals);
+      }
+      return { created: totals.created, failed };
+  };
+
   const performIncrementalAnalysis = async (options?: { force?: boolean }) => {
       const force = options?.force === true;
       const bufferedSegment = transcriptBufferRef.current.trim();
@@ -1042,38 +1156,13 @@ export default function App() {
       transcriptBufferRef.current = "";
       if (!segment) return;
 
-      setIsAnalyzingMeeting(true);
-      (window as any)._batchIdMap = new Map();
       const basePolicy = contextPolicyRef.current;
       const manualOverride = manualEnrichPendingRef.current;
-      try {
-          if (writerUnavailableMessage) {
-              throw new Error(writerUnavailableMessage);
-          }
-
-          const projectContext = itemsRef.current.map(i => `ID:${i.id} Type:${i.type} Title:"${i.title}"`).join('\n');
-          const activeSources = contextSourcesRef.current.filter(src => src.enabled);
-          const effectivePolicy = manualOverride
-              ? { ...basePolicy, mode: 'manual-enrich' as const }
-              : basePolicy;
-          geminiLive.setContextPolicyConfig(effectivePolicy);
-          const toolCalls = await geminiLive.analyzeMeetingTranscript(segment, projectContext, activeSources);
-          const mutationCallsFound = hasWorkItemMutations(toolCalls || []);
-          if (toolCalls && toolCalls.length > 0) {
-              const provider = providerSelectionRef.current.writer;
-              for (const call of toolCalls) {
-                 const tools = latestRef.current;
-                 const contextTrace = buildContextTrace(call.name, provider, call.metadata);
-                 if (call.name === 'createWorkItem') await tools.createWorkItem(call.args as CreateWorkItemArgs, contextTrace);
-                 else if (call.name === 'updateWorkItem') await tools.updateWorkItem(call.args as UpdateWorkItemArgs, contextTrace);
-              }
-          }
-          transcriptCarryoverRef.current = mutationCallsFound ? "" : trimToMaxChars(segment, ANALYSIS_CARRYOVER_MAX_CHARS);
-      } catch (e: any) {
-          console.error(e);
-          transcriptCarryoverRef.current = trimToMaxChars(segment, ANALYSIS_CARRYOVER_MAX_CHARS);
-          setError(e?.message || 'Writer analysis failed.');
-      } finally { setIsAnalyzingMeeting(false); }
+      const effectivePolicy = manualOverride
+          ? { ...basePolicy, mode: 'manual-enrich' as const }
+          : basePolicy;
+      geminiLive.setContextPolicyConfig(effectivePolicy);
+      await analyzeTextInParts(segment, { carryoverOnNoItems: true });
       if (manualOverride) {
           setManualEnrichPending(false);
           geminiLive.setContextPolicyConfig(basePolicy);
@@ -1508,7 +1597,7 @@ export default function App() {
                                           {openAiSupportsTemperatureConfig && (
                                               <input type="number" min={0} max={2} step={0.1} className="w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm" placeholder="Temperature" value={writerProviderRuntimeConfig.openai.temperature} onChange={e => handleOpenAiRuntimeConfigChange('temperature', Number(e.target.value))} />
                                           )}
-                                          <input type="number" min={64} max={4096} step={1} className={`w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm ${openAiSupportsTemperatureConfig ? '' : 'col-span-2'}`} placeholder="Max output tokens" value={writerProviderRuntimeConfig.openai.maxOutputTokens} onChange={e => handleOpenAiRuntimeConfigChange('maxOutputTokens', Number(e.target.value))} />
+                                          <input type="number" min={64} max={128000} step={1} className={`w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm ${openAiSupportsTemperatureConfig ? '' : 'col-span-2'}`} placeholder="Max output tokens" value={writerProviderRuntimeConfig.openai.maxOutputTokens} onChange={e => handleOpenAiRuntimeConfigChange('maxOutputTokens', Number(e.target.value))} />
                                       </div>
                                       {!openAiSupportsTemperatureConfig && (
                                           <div className="text-[11px] text-slate-500">
@@ -1528,7 +1617,7 @@ export default function App() {
                                       <input type="text" className="w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm" placeholder="Fallback model" value={writerProviderRuntimeConfig.anthropic.fallbackModel} onChange={e => handleAnthropicRuntimeConfigChange('fallbackModel', e.target.value)} />
                                       <div className="grid grid-cols-2 gap-3">
                                           <input type="number" min={0} max={2} step={0.1} className="w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm" placeholder="Temperature" value={writerProviderRuntimeConfig.anthropic.temperature} onChange={e => handleAnthropicRuntimeConfigChange('temperature', Number(e.target.value))} />
-                                          <input type="number" min={64} max={4096} step={1} className="w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm" placeholder="Max output tokens" value={writerProviderRuntimeConfig.anthropic.maxOutputTokens} onChange={e => handleAnthropicRuntimeConfigChange('maxOutputTokens', Number(e.target.value))} />
+                                          <input type="number" min={64} max={128000} step={1} className="w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm" placeholder="Max output tokens" value={writerProviderRuntimeConfig.anthropic.maxOutputTokens} onChange={e => handleAnthropicRuntimeConfigChange('maxOutputTokens', Number(e.target.value))} />
                                       </div>
                                       <div className="grid grid-cols-2 gap-3">
                                           <input type="number" min={5000} max={60000} step={1000} className="w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm" placeholder="Timeout ms" value={writerProviderRuntimeConfig.anthropic.requestTimeoutMs} onChange={e => handleAnthropicRuntimeConfigChange('requestTimeoutMs', Number(e.target.value))} />
@@ -1898,6 +1987,27 @@ export default function App() {
         </div>
       )}
       {error && <div className="absolute bottom-32 left-1/2 -translate-x-1/2 bg-red-900 px-6 py-3 rounded-lg border border-red-500 z-[70]">{error}</div>}
+      {analysisProgress && (
+        <div role="status" aria-live="polite" className="absolute top-20 left-1/2 -translate-x-1/2 bg-blue-950/90 px-5 py-2 rounded-full border border-blue-500/50 text-sm text-blue-100 z-[70]">
+          {analysisProgress.label ? `${analysisProgress.label}: ` : ''}Analysing transcript{analysisProgress.total > 1 ? ` — part ${analysisProgress.current} of ${analysisProgress.total}` : '…'}
+        </div>
+      )}
+      {analysisNotice && (
+        <div role="status" className={`absolute top-32 right-6 max-w-md p-4 rounded-lg border text-sm z-[70] ${analysisNotice.warnings.length > 0 ? 'bg-amber-950/95 border-amber-500/60 text-amber-100' : 'bg-slate-900/95 border-white/15 text-slate-200'}`}>
+          <div className="flex items-start justify-between gap-3">
+            <div className="font-semibold">{analysisNotice.warnings.length > 0 ? 'Backlog analysis finished with warnings' : 'Backlog analysis report'}</div>
+            <button type="button" className="text-xs underline opacity-80" onClick={() => setAnalysisNotice(null)}>Dismiss</button>
+          </div>
+          <div className="mt-1 text-xs opacity-90">
+            {analysisNotice.source}: analysed {analysisNotice.partsDone} of {analysisNotice.parts} part{analysisNotice.parts === 1 ? '' : 's'} · {analysisNotice.created} item{analysisNotice.created === 1 ? '' : 's'} created · {analysisNotice.updated} updated · {analysisNotice.duplicatesMerged} duplicate{analysisNotice.duplicatesMerged === 1 ? '' : 's'} merged{analysisNotice.splitRetries > 0 ? ` · ${analysisNotice.splitRetries} part(s) re-split after hitting the output limit` : ''}
+          </div>
+          {analysisNotice.warnings.length > 0 && (
+            <ul className="mt-2 list-disc pl-5 space-y-1 text-xs">
+              {analysisNotice.warnings.map((warning, index) => <li key={index}>{warning}</li>)}
+            </ul>
+          )}
+        </div>
+      )}
       <div className="absolute bottom-8 left-0 w-full flex flex-col items-center gap-4 z-50 pointer-events-none">
         <Visualizer isActive={isCommanding || (isMeetingRunning && activeSessionType === 'SCRIBE')} />
         <div className="text-xs font-mono uppercase text-slate-600">{isCommanding ? '••• COMMAND MODE •••' : (isMeetingRunning ? '• RECORDING •' : 'SPACE TO COMMAND')}</div>

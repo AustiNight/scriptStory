@@ -14,6 +14,7 @@ export interface OpenAIWriterRuntimeConfig {
   maxOutputTokens: number;
   requestTimeoutMs: number;
   maxRetries: number;
+  configVersion?: number;
 }
 
 export interface AnthropicWriterRuntimeConfig {
@@ -25,7 +26,21 @@ export interface AnthropicWriterRuntimeConfig {
   maxOutputTokens: number;
   requestTimeoutMs: number;
   maxRetries: number;
+  configVersion?: number;
 }
+
+/**
+ * Bumped when defaults change in a way saved browser settings must not keep.
+ * v2 (2026-12-08): the old 900-token output cap and 20 s timeout silently cut
+ * long backlog analyses short. Saved configs without v2 get the new
+ * maxOutputTokens/requestTimeoutMs defaults; other saved choices are kept.
+ */
+export const WRITER_RUNTIME_CONFIG_VERSION = 2;
+
+/** Output ceilings: the providers' real limits (streaming is used for analysis). */
+export const ANTHROPIC_MAX_OUTPUT_TOKENS_LIMIT = 128_000;
+export const OPENAI_MAX_OUTPUT_TOKENS_LIMIT = 128_000;
+export const WRITER_REQUEST_TIMEOUT_LIMIT_MS = 900_000;
 
 export interface WriterProviderRuntimeConfig {
   openai: OpenAIWriterRuntimeConfig;
@@ -39,9 +54,10 @@ export const DEFAULT_OPENAI_WRITER_RUNTIME_CONFIG: OpenAIWriterRuntimeConfig = O
   fallbackModel: "gpt-4.1-mini",
   reasoningEffort: "none",
   temperature: 0.2,
-  maxOutputTokens: 900,
-  requestTimeoutMs: 20_000,
+  maxOutputTokens: 32_000,
+  requestTimeoutMs: 600_000,
   maxRetries: 2,
+  configVersion: WRITER_RUNTIME_CONFIG_VERSION,
 });
 
 export const DEFAULT_ANTHROPIC_WRITER_RUNTIME_CONFIG: AnthropicWriterRuntimeConfig =
@@ -51,9 +67,10 @@ export const DEFAULT_ANTHROPIC_WRITER_RUNTIME_CONFIG: AnthropicWriterRuntimeConf
     refineModel: "claude-haiku-4-5-20251001",
     fallbackModel: "claude-haiku-4-5-20251001",
     temperature: 0.2,
-    maxOutputTokens: 900,
-    requestTimeoutMs: 20_000,
+    maxOutputTokens: 64_000,
+    requestTimeoutMs: 600_000,
     maxRetries: 2,
+    configVersion: WRITER_RUNTIME_CONFIG_VERSION,
   });
 
 export const DEFAULT_WRITER_PROVIDER_RUNTIME_CONFIG: WriterProviderRuntimeConfig = Object.freeze({
@@ -139,6 +156,9 @@ const clampInteger = (value: unknown, fallback: number, min: number, max: number
   return rounded;
 };
 
+const isCurrentVersion = (record: Record<string, unknown>): boolean =>
+  typeof record.configVersion === "number" && record.configVersion >= WRITER_RUNTIME_CONFIG_VERSION;
+
 export const sanitizeOpenAIWriterRuntimeConfig = (value: unknown): OpenAIWriterRuntimeConfig => {
   const fallback = DEFAULT_OPENAI_WRITER_RUNTIME_CONFIG;
   const record = asRecord(value);
@@ -178,9 +198,14 @@ export const sanitizeOpenAIWriterRuntimeConfig = (value: unknown): OpenAIWriterR
     fallbackModel,
     reasoningEffort,
     temperature: clampNumber(record.temperature, fallback.temperature, 0, 2),
-    maxOutputTokens: clampInteger(record.maxOutputTokens, fallback.maxOutputTokens, 64, 4096),
-    requestTimeoutMs: clampInteger(record.requestTimeoutMs, fallback.requestTimeoutMs, 5_000, 60_000),
+    maxOutputTokens: isCurrentVersion(record)
+      ? clampInteger(record.maxOutputTokens, fallback.maxOutputTokens, 64, OPENAI_MAX_OUTPUT_TOKENS_LIMIT)
+      : fallback.maxOutputTokens,
+    requestTimeoutMs: isCurrentVersion(record)
+      ? clampInteger(record.requestTimeoutMs, fallback.requestTimeoutMs, 5_000, WRITER_REQUEST_TIMEOUT_LIMIT_MS)
+      : fallback.requestTimeoutMs,
     maxRetries: clampInteger(record.maxRetries, fallback.maxRetries, 0, 4),
+    configVersion: WRITER_RUNTIME_CONFIG_VERSION,
   };
 };
 
@@ -200,9 +225,14 @@ export const sanitizeAnthropicWriterRuntimeConfig = (
     refineModel: sanitizeModelId(record.refineModel, fallback.refineModel),
     fallbackModel: sanitizeModelId(record.fallbackModel, fallback.fallbackModel),
     temperature: clampNumber(record.temperature, fallback.temperature, 0, 2),
-    maxOutputTokens: clampInteger(record.maxOutputTokens, fallback.maxOutputTokens, 64, 4096),
-    requestTimeoutMs: clampInteger(record.requestTimeoutMs, fallback.requestTimeoutMs, 5_000, 60_000),
+    maxOutputTokens: isCurrentVersion(record)
+      ? clampInteger(record.maxOutputTokens, fallback.maxOutputTokens, 64, ANTHROPIC_MAX_OUTPUT_TOKENS_LIMIT)
+      : fallback.maxOutputTokens,
+    requestTimeoutMs: isCurrentVersion(record)
+      ? clampInteger(record.requestTimeoutMs, fallback.requestTimeoutMs, 5_000, WRITER_REQUEST_TIMEOUT_LIMIT_MS)
+      : fallback.requestTimeoutMs,
     maxRetries: clampInteger(record.maxRetries, fallback.maxRetries, 0, 4),
+    configVersion: WRITER_RUNTIME_CONFIG_VERSION,
   };
 };
 

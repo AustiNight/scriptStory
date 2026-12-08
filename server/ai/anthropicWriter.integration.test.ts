@@ -20,6 +20,7 @@ const defaultAnthropicConfig = {
   temperature: 0.2,
   maxOutputTokens: 900,
   requestTimeoutMs: 20_000,
+  configVersion: 2,
   maxRetries: 1,
 };
 
@@ -280,7 +281,7 @@ test("AnthropicWriter analyze: invalid tool arguments are dropped by schema vali
   assert.deepEqual(toolCalls, [{ name: "setVisualMode", args: { enableBlur: true } }]);
 });
 
-test("AnthropicWriter analyze: truncated stream safely falls back to non-stream recovery", async () => {
+test("AnthropicWriter analyze: truncated stream is reported, not silently dropped", async () => {
   const modelSelections: string[] = [];
   const streamFlags: boolean[] = [];
   let requestCount = 0;
@@ -342,25 +343,32 @@ test("AnthropicWriter analyze: truncated stream safely falls back to non-stream 
     random: () => 0,
   });
 
-  const toolCalls = await writer.analyzeMeetingTranscript(
+  const result = await writer.analyzeMeetingTranscriptDetailed(
     "create a follow-up task for cleanup",
     "",
     [],
     defaultAnthropicConfig,
   );
 
-  assert.deepEqual(modelSelections, ["claude-3-5-sonnet-latest", "claude-3-5-sonnet-latest"]);
-  assert.deepEqual(streamFlags, [true, false]);
-  assert.deepEqual(toolCalls, [
-    {
-      name: "createWorkItem",
-      args: {
-        type: "TASK",
-        title: "Recovered call",
-        description: "Retry without stream recovered a valid tool payload.",
-      },
-    },
-  ]);
+  // One streamed request; the cut-off is surfaced so the caller can split and retry.
+  assert.deepEqual(modelSelections, ["claude-3-5-sonnet-latest"]);
+  assert.deepEqual(streamFlags, [true]);
+  assert.equal(result.truncated, true);
+  assert.equal(result.droppedInvalidCalls, 1);
+  assert.deepEqual(result.calls, []);
+});
+
+test("AnthropicWriter analyze: saved pre-v2 config with the old 900-token cap is upgraded", async () => {
+  const maxTokens: number[] = [];
+  const fetchImpl: AnthropicFetchLike = async (_url, init) => {
+    const payload = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+    maxTokens.push(Number(payload.max_tokens));
+    return createStreamResponse([{ type: "message_delta", delta: { stop_reason: "end_turn" } }]);
+  };
+  const writer = new AnthropicWriter("test-api-key", { fetchImpl, sleep: async () => undefined, random: () => 0 });
+  const { configVersion: _ignored, ...legacyConfig } = defaultAnthropicConfig;
+  await writer.analyzeMeetingTranscript("we need a login page", "", [], legacyConfig);
+  assert.deepEqual(maxTokens, [64_000]);
 });
 
 test("AnthropicWriter analyze: decomposition follow-up pass expands epic into feature/story when missing", async () => {

@@ -13,6 +13,7 @@ import {
   type NormalizedToolCall,
 } from "./toolCallContracts.ts";
 import type { ContextSourceInput, WorkItemInput } from "./types.ts";
+import type { AnalysisPassResult } from "./segmentedAnalysis.ts";
 import {
   buildAnalyzePrompt,
   buildDecompositionFollowUpPrompt,
@@ -379,8 +380,28 @@ export class AnthropicWriter
     contextSources: ContextSourceInput[],
     providerConfig?: unknown,
   ): Promise<NormalizedToolCall[]> {
+    const result = await this.analyzeMeetingTranscriptDetailed(
+      transcript,
+      projectContext,
+      contextSources,
+      providerConfig,
+    );
+    return result.calls;
+  }
+
+  /**
+   * One analysis call (plus the decomposition follow-up) that also reports
+   * whether the model hit its output limit and how many tool calls were
+   * malformed, so callers can split and retry or tell the user.
+   */
+  public async analyzeMeetingTranscriptDetailed(
+    transcript: string,
+    projectContext: string,
+    contextSources: ContextSourceInput[],
+    providerConfig?: unknown,
+  ): Promise<AnalysisPassResult> {
     if (!transcript.trim()) {
-      return [];
+      return { calls: [], truncated: false, droppedInvalidCalls: 0 };
     }
 
     const config = sanitizeAnthropicWriterRuntimeConfig(providerConfig);
@@ -397,7 +418,7 @@ export class AnthropicWriter
         const runAnalysisPass = async (
           passPrompt: string,
           includeImages: boolean,
-        ): Promise<NormalizedToolCall[]> => {
+        ): Promise<AnalysisPassResult> => {
           const content: AnthropicRequestPayload["messages"][number]["content"] = [
             { type: "text", text: passPrompt },
           ];
@@ -444,40 +465,38 @@ export class AnthropicWriter
               ? extractToolCallsFromMessage(streamedResult.jsonResponse)
               : [];
           const normalized = normalizeToolCalls(rawCalls);
-          if (normalized.length > 0) {
-            return normalized;
-          }
-
-          if (!streamExtraction?.truncated) {
-            return normalized;
-          }
-
-          const recoveryPayload: AnthropicRequestPayload = {
-            ...payload,
-            stream: false,
+          return {
+            calls: normalized,
+            truncated: Boolean(streamExtraction ? streamExtraction.truncated : streamedResult.truncated),
+            droppedInvalidCalls: Math.max(0, rawCalls.length - normalized.length),
           };
-          const recoveryResult = await this.executeRequest(recoveryPayload, config.requestTimeoutMs);
-          const recoveryCalls = recoveryResult.jsonResponse
-            ? extractToolCallsFromMessage(recoveryResult.jsonResponse)
-            : [];
-          return normalizeToolCalls(recoveryCalls);
         };
 
-        const normalized = await runAnalysisPass(prompt, true);
-        if (!needsHierarchicalDecompositionPass(normalized)) {
-          return normalized;
+        const first = await runAnalysisPass(prompt, true);
+        if (!needsHierarchicalDecompositionPass(first.calls)) {
+          return first;
         }
 
         try {
           const decompositionPrompt = buildDecompositionFollowUpPrompt(
             transcript,
             projectContext,
-            normalized,
+            first.calls,
           );
-          const decompositionCalls = await runAnalysisPass(decompositionPrompt, false);
-          return mergeNormalizedToolCalls(normalized, decompositionCalls);
-        } catch {
-          return normalized;
+          const second = await runAnalysisPass(decompositionPrompt, false);
+          return {
+            calls: mergeNormalizedToolCalls(first.calls, second.calls),
+            truncated: first.truncated || second.truncated,
+            droppedInvalidCalls: first.droppedInvalidCalls + second.droppedInvalidCalls,
+          };
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          return {
+            ...first,
+            notes: [
+              `The follow-up pass that breaks epics into features and stories failed (${reason}); epics without children may be incomplete.`,
+            ],
+          };
         }
       },
     );

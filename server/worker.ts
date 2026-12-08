@@ -16,6 +16,7 @@ import {
 } from "./ai/providerRegistry.ts";
 import type { ContextSourceInput, WorkItemInput } from "./ai/types.ts";
 import { HttpError, toHttpError } from "./http/errors.ts";
+import { analyzeWithProviderInSegments } from "./ai/segmentedAnalysis.ts";
 
 interface AssetBinding {
   fetch(input: Request | string | URL, init?: RequestInit): Promise<Response>;
@@ -304,6 +305,16 @@ const createRuntimeConfig = (env: CloudflareEnv): AiRuntimeConfig => {
   };
 };
 
+const fingerprintSecret = async (secret: string): Promise<string | null> => {
+  if (!secret) {
+    return null;
+  }
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret));
+  return Array.from(new Uint8Array(digest).slice(0, 4))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+};
+
 const responseHeaders = {
   "content-type": "application/json; charset=utf-8",
   "cache-control": "no-store",
@@ -463,7 +474,8 @@ const handleAnalyze = async (
     const providerId = readRequestedWriterProvider(body);
     const provider = requireWriterProvider(writerRegistry, providerId);
     providerLabel = provider.id;
-    const rawToolCalls = await provider.analyzeMeetingTranscript(
+    const { toolCalls: rawToolCalls, report: analysisReport } = await analyzeWithProviderInSegments(
+      provider,
       transcript,
       projectContext,
       contextSources,
@@ -494,7 +506,7 @@ const handleAnalyze = async (
       serverUsage: [],
     });
 
-    return sendSuccess(requestId, { provider: provider.id, toolCalls });
+    return sendSuccess(requestId, { provider: provider.id, toolCalls, analysisReport });
   } catch (error) {
     telemetryStore.record({
       provider: providerLabel,
@@ -613,6 +625,9 @@ const handleApiRequest = async (request: Request, env: CloudflareEnv): Promise<R
           geminiConfigured: Boolean(runtimeConfig.providers.geminiApiKey),
           openaiConfigured: Boolean(runtimeConfig.providers.openaiApiKey),
           anthropicConfigured: Boolean(runtimeConfig.providers.anthropicApiKey),
+          // First 8 hex chars of sha256(key): lets the owner confirm which key is live
+          // (e.g. after a rotation) without exposing it.
+          anthropicKeyFingerprint: await fingerprintSecret(runtimeConfig.providers.anthropicApiKey),
         },
         featureFlags: runtimeConfig.featureFlags,
         uptimeSeconds: Math.round((Date.now() - workerStartedAt) / 1_000),

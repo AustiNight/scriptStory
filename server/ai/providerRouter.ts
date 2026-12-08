@@ -4,6 +4,7 @@ import type { WriterProviderId } from "../../config/providerContracts.ts";
 import { sendSuccess } from "../http/envelope.ts";
 import { HttpError } from "../http/errors.ts";
 import type { ContextSourceInput, WorkItemInput } from "./types.ts";
+import { analyzeWithProviderInSegments } from "./segmentedAnalysis.ts";
 import { McpRegistryStore } from "../mcp/registryStore.ts";
 import { McpGateway } from "../mcp/gateway.ts";
 import { McpRetrievalCache } from "../mcp/retrievalCache.ts";
@@ -153,12 +154,14 @@ export const createAiRouter = (runtimeConfig: AiRuntimeConfig): Router => {
       );
       selectedTrace = firstRetrieval.trace;
       const firstPassContext = [...contextSources, ...firstRetrieval.retrievedSources];
-      const firstToolCalls = await provider.analyzeMeetingTranscript(
-        transcript,
-        projectContext,
-        firstPassContext,
-        req.body?.providerConfig,
-      );
+      const { toolCalls: firstToolCalls, report: analysisReport } =
+        await analyzeWithProviderInSegments(
+          provider,
+          transcript,
+          projectContext,
+          firstPassContext,
+          req.body?.providerConfig,
+        );
       const firstConfidence = assessAnalysisConfidence(firstToolCalls, transcript);
       let confidence = firstConfidence;
       let selectedToolCalls = firstToolCalls;
@@ -243,7 +246,7 @@ export const createAiRouter = (runtimeConfig: AiRuntimeConfig): Router => {
         contextMode: retrievalTrace.policy.mode,
         serverUsage: toServerUsage(retrievalTrace),
       });
-      sendSuccess(res, { provider: provider.id, toolCalls });
+      sendSuccess(res, { provider: provider.id, toolCalls, analysisReport });
     } catch (error) {
       telemetryStore.record({
         provider: providerLabel,

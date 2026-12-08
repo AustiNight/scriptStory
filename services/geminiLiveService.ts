@@ -1,3 +1,4 @@
+import type { AnalysisReport } from "../server/ai/segmentedAnalysis.ts";
 import {
   DEFAULT_PROVIDER_SELECTION,
   GEMINI_LIVE_LOCAL_RUNTIME_UNAVAILABLE_MESSAGE,
@@ -251,11 +252,24 @@ class ApiWriterProviderAdapter
     projectContext: string,
     contextSources: ContextSource[],
   ): Promise<any[]> {
+    const result = await this.analyzeMeetingTranscriptWithReport(
+      transcript,
+      projectContext,
+      contextSources,
+    );
+    return result.toolCalls;
+  }
+
+  public async analyzeMeetingTranscriptWithReport(
+    transcript: string,
+    projectContext: string,
+    contextSources: ContextSource[],
+  ): Promise<{ toolCalls: any[]; analysisReport: AnalysisReport | null }> {
     if (!transcript.trim()) {
-      return [];
+      return { toolCalls: [], analysisReport: null };
     }
 
-    const data = await this.post<{ toolCalls: any[] }>(
+    const data = await this.post<{ toolCalls: any[]; analysisReport?: AnalysisReport }>(
       "/api/ai/analyze",
       {
         provider: this.id,
@@ -267,7 +281,7 @@ class ApiWriterProviderAdapter
       },
     );
 
-    return data.toolCalls || [];
+    return { toolCalls: data.toolCalls || [], analysisReport: data.analysisReport || null };
   }
 
   public async refineFieldContent(
@@ -675,6 +689,18 @@ export class GeminiLiveService {
     contextSources: ContextSource[],
   ): Promise<any[]> {
     return this.getSelectedWriterProvider().analyzeMeetingTranscript(
+      transcript,
+      projectContext,
+      contextSources,
+    );
+  }
+
+  public async analyzeMeetingTranscriptWithReport(
+    transcript: string,
+    projectContext: string,
+    contextSources: ContextSource[],
+  ): Promise<{ toolCalls: any[]; analysisReport: AnalysisReport | null }> {
+    return this.getSelectedWriterProvider().analyzeMeetingTranscriptWithReport(
       transcript,
       projectContext,
       contextSources,

@@ -21,6 +21,7 @@ const defaultOpenAiConfig = {
   temperature: 0.2,
   maxOutputTokens: 900,
   requestTimeoutMs: 20_000,
+  configVersion: 2,
   maxRetries: 1,
 };
 
