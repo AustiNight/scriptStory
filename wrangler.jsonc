@@ -6,7 +6,8 @@
   "compatibility_flags": [
     "nodejs_compat"
   ],
-  "workers_dev": true,
+  "workers_dev": false,
+  "preview_urls": false,
   "vars": {
     "ENABLE_OPENAI_WRITER": "false",
     "ENABLE_ANTHROPIC_WRITER": "true"
