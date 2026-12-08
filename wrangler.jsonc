@@ -12,6 +12,9 @@
     "ENABLE_OPENAI_WRITER": "false",
     "ENABLE_ANTHROPIC_WRITER": "true"
   },
+  "ai": {
+    "binding": "AI"
+  },
   "assets": {
     "binding": "ASSETS",
     "directory": "./dist"

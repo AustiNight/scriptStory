@@ -11,6 +11,8 @@ import { pushToADO } from './services/adoService';
 import { parseDocument } from './services/documentUtils';
 import Visualizer from './components/Visualizer';
 import { WorkItemCard, Relationship } from './components/WorkItemCard';
+import ImportRecordingDialog from './components/ImportRecordingDialog';
+import { recordingTranscriptText, type RecordingResult } from './server/ai/recordingResult';
 
 // Simple UUID generator
 const generateId = () => Math.random().toString(36).substring(2, 15);
@@ -309,6 +311,7 @@ export default function App() {
       } catch { return []; }
   });
   const [showTranscripts, setShowTranscripts] = useState(false);
+  const [showImportRecording, setShowImportRecording] = useState(false);
   const [adoConfig, setAdoConfig] = useState<ADOConfig>(() => {
       try {
           const savedSecure = localStorage.getItem('semantic_lens_ado_config_secure');
@@ -1055,9 +1058,12 @@ export default function App() {
    */
   const analyzeTextInParts = async (
       text: string,
-      options: { carryoverOnNoItems?: boolean; sourceLabel?: string } = {},
+      options: { carryoverOnNoItems?: boolean; sourceLabel?: string; parts?: string[] } = {},
   ): Promise<{ created: number; failed: boolean }> => {
-      const parts = splitTranscriptIntoSegments(text);
+      // Pre-split parts (e.g. one per recording chapter) are still split further if too long.
+      const parts = options.parts
+          ? options.parts.flatMap(part => splitTranscriptIntoSegments(part))
+          : splitTranscriptIntoSegments(text);
       if (parts.length === 0) return { created: 0, failed: false };
       setIsAnalyzingMeeting(true);
       const totals: AnalysisNotice = {
@@ -1186,6 +1192,30 @@ export default function App() {
           setSavedTranscripts(prev => [{ id: generateId(), timestamp: Date.now(), fullText: text, summary }, ...prev]);
           if (fileInputRef.current) fileInputRef.current.value = '';
       } catch (err: any) { setError(err.message); setIsAnalyzingMeeting(false); }
+  };
+
+  const handleRecordingSave = (result: RecordingResult) => {
+      setSavedTranscripts(prev => [{
+          id: generateId(),
+          timestamp: Date.now(),
+          fullText: recordingTranscriptText(result),
+          summary: result.notes.summary,
+          recording: {
+              fileName: result.fileName,
+              durationSeconds: result.durationSeconds,
+              notes: result.notes,
+              frameNotes: result.frameNotes,
+              speakerNames: result.speakerNames,
+              framesCaptured: result.framesCaptured,
+              costUsd: result.cost.totalUsd,
+          },
+      }, ...prev]);
+  };
+
+  const handleRecordingSendToBacklog = async (parts: string[], label: string, result: RecordingResult) => {
+      const text = recordingTranscriptText(result);
+      setTranscript(prev => [...prev, { role: 'user', text: `\n[IMPORT RECORDING: ${result.fileName}]\n` + text }]);
+      await analyzeTextInParts(parts.join('\n\n'), { parts, sourceLabel: label });
   };
 
   const readFileAsBase64 = (file: File): Promise<string> => {
@@ -1421,6 +1451,7 @@ export default function App() {
           <div className="flex gap-2">
             <button onClick={() => fileInputRef.current?.click()} className="flex items-center gap-2 px-4 py-2 rounded bg-white/5 hover:bg-white/10 border border-white/10 transition-all text-xs font-mono uppercase tracking-widest text-blue-400">Import</button>
             <input type="file" ref={fileInputRef} className="hidden" accept=".docx,.txt,.vtt" onChange={handleFileUpload} />
+            <button onClick={() => setShowImportRecording(true)} data-testid="open-import-recording" className="flex items-center gap-2 px-4 py-2 rounded bg-white/5 hover:bg-white/10 border border-white/10 transition-all text-xs font-mono uppercase tracking-widest text-blue-400">Import recording</button>
             <button onClick={() => setShowTranscripts(!showTranscripts)} className="flex items-center gap-2 px-4 py-2 rounded bg-white/5 hover:bg-white/10 border border-white/10 transition-all text-xs font-mono uppercase tracking-widest">Logs</button>
           </div>
         </div>
@@ -1443,6 +1474,13 @@ export default function App() {
                     </div>
                 ))}</div></div>
       </div>
+      {showImportRecording && (
+        <ImportRecordingDialog
+          onClose={() => setShowImportRecording(false)}
+          onSave={handleRecordingSave}
+          onSendToBacklog={handleRecordingSendToBacklog}
+        />
+      )}
       {showSettings && (
           <div className="absolute inset-0 z-[60] flex items-center justify-center bg-black/80 backdrop-blur-sm p-8">
               <div className="bg-[#111] border border-white/10 rounded-2xl w-full max-w-6xl h-[88vh] flex flex-col min-h-0">

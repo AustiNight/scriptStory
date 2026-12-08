@@ -60,6 +60,16 @@ export interface SavedTranscript {
   timestamp: number;
   fullText: string;
   summary: string;
+  /** Present when the log came from "Import recording" (the recording itself is never kept). */
+  recording?: {
+    fileName: string;
+    durationSeconds: number;
+    notes: unknown;
+    frameNotes: Array<{ time: number; description: string; visibleText: string }>;
+    speakerNames: Record<number, string>;
+    framesCaptured: number;
+    costUsd: number;
+  };
 }
 
 export interface PushedItemLog {

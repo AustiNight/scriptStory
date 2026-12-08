@@ -17,6 +17,7 @@ import {
 import type { ContextSourceInput, WorkItemInput } from "./ai/types.ts";
 import { HttpError, toHttpError } from "./http/errors.ts";
 import { analyzeWithProviderInSegments } from "./ai/segmentedAnalysis.ts";
+import { handleFrames, handleNotes, handleTranscribe, type AiBinding } from "./ai/recordings.ts";
 
 interface AssetBinding {
   fetch(input: Request | string | URL, init?: RequestInit): Promise<Response>;
@@ -30,6 +31,7 @@ interface CloudflareEnv {
   ENABLE_OPENAI_WRITER?: string;
   ENABLE_ANTHROPIC_WRITER?: string;
   ENABLE_MCP_CONTEXT?: string;
+  AI?: AiBinding;
 }
 
 interface WorkerExecutionContext {
@@ -666,6 +668,18 @@ const handleApiRequest = async (request: Request, env: CloudflareEnv): Promise<R
 
     if (request.method === "POST" && url.pathname === "/api/ai/refine") {
       return await handleRefine(requestId, await readJsonBody(request), writerRegistry);
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/recordings/transcribe") {
+      return sendSuccess(requestId, await handleTranscribe(request, env.AI));
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/recordings/notes") {
+      return sendSuccess(requestId, await handleNotes(await readJsonBody(request), runtimeConfig.providers.anthropicApiKey));
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/recordings/frames") {
+      return sendSuccess(requestId, await handleFrames(await readJsonBody(request), runtimeConfig.providers.anthropicApiKey));
     }
 
     if (request.method === "POST" && url.pathname === "/api/ai/gemini/summarize") {
