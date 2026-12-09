@@ -1,4 +1,5 @@
 import { readFeatureFlags } from "../config/featureFlags.ts";
+import { listRetiredModelReplacements } from "../config/providerRuntimeConfig.ts";
 import type { WriterProviderId } from "../config/providerContracts.ts";
 import {
   AiTelemetryStore,
@@ -18,6 +19,13 @@ import type { ContextSourceInput, WorkItemInput } from "./ai/types.ts";
 import { HttpError, toHttpError } from "./http/errors.ts";
 import { analyzeWithProviderInSegments } from "./ai/segmentedAnalysis.ts";
 import { handleFrames, handleNotes, handleTranscribe, type AiBinding } from "./ai/recordings.ts";
+
+/** Logs (never hides) a retired model id in a request's settings being swapped for its successor. */
+const warnRetiredModels = (requestId: string, providerConfig: unknown): void => {
+  for (const r of listRetiredModelReplacements(providerConfig)) {
+    console.warn(`[${requestId}] retired model ${r.provider}.${r.field}=${r.from} replaced with ${r.to}`);
+  }
+};
 
 interface AssetBinding {
   fetch(input: Request | string | URL, init?: RequestInit): Promise<Response>;
@@ -422,6 +430,7 @@ const handleSummarize = async (
     const providerId = readRequestedWriterProvider(body);
     const provider = requireWriterProvider(writerRegistry, providerId);
     providerLabel = provider.id;
+    warnRetiredModels(requestId, record.providerConfig);
     const summary = await provider.summarizeTranscript(transcript, record.providerConfig);
     telemetryStore.record({
       provider: provider.id,
@@ -476,6 +485,7 @@ const handleAnalyze = async (
     const providerId = readRequestedWriterProvider(body);
     const provider = requireWriterProvider(writerRegistry, providerId);
     providerLabel = provider.id;
+    warnRetiredModels(requestId, record.providerConfig);
     const { toolCalls: rawToolCalls, report: analysisReport } = await analyzeWithProviderInSegments(
       provider,
       transcript,
@@ -566,6 +576,7 @@ const handleRefine = async (
     const providerId = readRequestedWriterProvider(body);
     const provider = requireWriterProvider(writerRegistry, providerId);
     providerLabel = provider.id;
+    warnRetiredModels(requestId, record.providerConfig);
     const refinedText = await provider.refineFieldContent(
       rawTranscript,
       fieldName,

@@ -13,10 +13,10 @@ import {
 } from "./test-fixtures/writerRegressionFixtures.ts";
 
 const defaultOpenAiConfig = {
-  summaryModel: "gpt-4.1-mini",
-  analysisModel: "gpt-4.1",
-  refineModel: "gpt-4.1-mini",
-  fallbackModel: "gpt-4.1-mini",
+  summaryModel: "gpt-6-luna",
+  analysisModel: "gpt-6.1-terra",
+  refineModel: "gpt-6-luna",
+  fallbackModel: "gpt-6-luna",
   reasoningEffort: "none",
   temperature: 0.2,
   maxOutputTokens: 900,
@@ -113,7 +113,7 @@ test("OpenAiWriter analyze: regression fixtures preserve tool-call structure and
   }
 
   assert.equal(modelSelections.length, WRITER_REGRESSION_FIXTURES.length);
-  assert.ok(modelSelections.every((model) => model === "gpt-4.1"));
+  assert.ok(modelSelections.every((model) => model === "gpt-6.1-terra"));
 });
 
 test("OpenAiWriter analyze: transient failure retries/fallback uses fallback model", async () => {
@@ -149,7 +149,7 @@ test("OpenAiWriter analyze: transient failure retries/fallback uses fallback mod
     },
   );
 
-  assert.deepEqual(modelSelections, ["gpt-4.1", "gpt-4.1-mini"]);
+  assert.deepEqual(modelSelections, ["gpt-6.1-terra", "gpt-6-luna"]);
   assert.deepEqual(toolCalls, fixture.expectedToolCalls);
 });
 
@@ -206,7 +206,7 @@ test("OpenAiWriter analyze: timeout on primary model falls back cleanly", async 
     },
   );
 
-  assert.deepEqual(modelSelections, ["gpt-4.1", "gpt-4.1-mini"]);
+  assert.deepEqual(modelSelections, ["gpt-6.1-terra", "gpt-6-luna"]);
   assert.deepEqual(toolCalls, fixture.expectedToolCalls);
 });
 
@@ -352,7 +352,7 @@ test("OpenAiWriter summarize: unsupported chat-only model falls back to response
   );
 
   assert.ok(capturedPayload);
-  assert.equal(capturedPayload?.model, "gpt-4.1-mini");
+  assert.equal(capturedPayload?.model, "gpt-6-luna");
 });
 
 test("OpenAiWriter analyze: decomposition follow-up pass expands epic into feature/story when missing", async () => {

@@ -1,5 +1,6 @@
 import type { WriterProviderId } from "./providerContracts.ts";
 import {
+  RETIRED_OPENAI_MODEL_SUCCESSORS,
   sanitizeOpenAiResponsesModelId,
   type OpenAiReasoningEffort,
 } from "./openAiModelCatalog.ts";
@@ -48,10 +49,12 @@ export interface WriterProviderRuntimeConfig {
 }
 
 export const DEFAULT_OPENAI_WRITER_RUNTIME_CONFIG: OpenAIWriterRuntimeConfig = Object.freeze({
-  summaryModel: "gpt-4.1-mini",
-  analysisModel: "gpt-4.1",
-  refineModel: "gpt-4.1-mini",
-  fallbackModel: "gpt-4.1-mini",
+  // gpt-4.1 / gpt-4.1-mini shut down 2027-01-14; gpt-6-luna is OpenAI's named successor
+  // and keeps the non-reasoning behaviour (effort "none" + temperature).
+  summaryModel: "gpt-6-luna",
+  analysisModel: "gpt-6-luna",
+  refineModel: "gpt-6-luna",
+  fallbackModel: "gpt-6-luna",
   reasoningEffort: "none",
   temperature: 0.2,
   maxOutputTokens: 32_000,
@@ -94,7 +97,85 @@ const OPENAI_REASONING_EFFORT_SET = new Set([
   "medium",
   "high",
   "xhigh",
+  "max",
 ]);
+
+/**
+ * Retired Anthropic ids that saved browser settings may still hold (older builds
+ * defaulted to claude-3-5-*). Mapped to a live model that still accepts the
+ * temperature this writer sends; the UI lists each replacement it made.
+ */
+export const RETIRED_ANTHROPIC_MODEL_SUCCESSORS: Readonly<Record<string, string>> = Object.freeze({
+  "claude-3-5-haiku-latest": "claude-haiku-4-5-20251001",
+  "claude-3-5-haiku-20241022": "claude-haiku-4-5-20251001",
+  "claude-3-haiku-20240307": "claude-haiku-4-5-20251001",
+  "claude-3-5-sonnet-latest": "claude-sonnet-4-6",
+  "claude-3-5-sonnet-20241022": "claude-sonnet-4-6",
+  "claude-3-5-sonnet-20240620": "claude-sonnet-4-6",
+  "claude-3-7-sonnet-latest": "claude-sonnet-4-6",
+  "claude-3-7-sonnet-20250219": "claude-sonnet-4-6",
+  "claude-3-sonnet-20240229": "claude-sonnet-4-6",
+  "claude-sonnet-4-0": "claude-sonnet-4-6",
+  "claude-sonnet-4-20250514": "claude-sonnet-4-6",
+  "claude-sonnet-4-5": "claude-sonnet-4-6",
+  "claude-sonnet-4-5-20250929": "claude-sonnet-4-6",
+  "claude-3-opus-latest": "claude-opus-4-6",
+  "claude-3-opus-20240229": "claude-opus-4-6",
+  "claude-opus-4-0": "claude-opus-4-6",
+  "claude-opus-4-20250514": "claude-opus-4-6",
+  "claude-opus-4-1": "claude-opus-4-6",
+  "claude-opus-4-1-20250805": "claude-opus-4-6",
+});
+
+const migrateRetiredAnthropicModelId = (value: unknown): unknown =>
+  typeof value === "string" && Object.prototype.hasOwnProperty.call(RETIRED_ANTHROPIC_MODEL_SUCCESSORS, value.trim())
+    ? RETIRED_ANTHROPIC_MODEL_SUCCESSORS[value.trim()]
+    : value;
+
+const MODEL_FIELDS = ["summaryModel", "analysisModel", "refineModel", "fallbackModel"] as const;
+
+export interface RetiredModelReplacement {
+  provider: "openai" | "anthropic";
+  field: (typeof MODEL_FIELDS)[number];
+  from: string;
+  to: string;
+}
+
+/**
+ * Lists the retired model ids in a saved (raw) writer config and what they are
+ * replaced with, so the app can tell the user instead of switching silently.
+ */
+export const listRetiredModelReplacements = (value: unknown): RetiredModelReplacement[] => {
+  const record = asRecord(value);
+  if (!record) {
+    return [];
+  }
+
+  const replacements: RetiredModelReplacement[] = [];
+  const tables = [
+    ["openai", RETIRED_OPENAI_MODEL_SUCCESSORS],
+    ["anthropic", RETIRED_ANTHROPIC_MODEL_SUCCESSORS],
+  ] as const;
+  // Accepts the full { openai, anthropic } config or one provider's flat config
+  // (what the browser sends with each request).
+  const isNested = Boolean(asRecord(record.openai) || asRecord(record.anthropic));
+  for (const [provider, table] of tables) {
+    const providerRecord = isNested ? asRecord(record[provider]) : record;
+    if (!providerRecord) {
+      continue;
+    }
+
+    for (const field of MODEL_FIELDS) {
+      const raw = providerRecord[field];
+      const id = typeof raw === "string" ? raw.trim() : "";
+      if (id && Object.prototype.hasOwnProperty.call(table, id)) {
+        replacements.push({ provider, field, from: id, to: table[id] });
+      }
+    }
+  }
+
+  return replacements;
+};
 
 const sanitizeModelId = (value: unknown, fallback: string): string => {
   if (typeof value !== "string") {
@@ -220,10 +301,10 @@ export const sanitizeAnthropicWriterRuntimeConfig = (
   }
 
   return {
-    summaryModel: sanitizeModelId(record.summaryModel, fallback.summaryModel),
-    analysisModel: sanitizeModelId(record.analysisModel, fallback.analysisModel),
-    refineModel: sanitizeModelId(record.refineModel, fallback.refineModel),
-    fallbackModel: sanitizeModelId(record.fallbackModel, fallback.fallbackModel),
+    summaryModel: sanitizeModelId(migrateRetiredAnthropicModelId(record.summaryModel), fallback.summaryModel),
+    analysisModel: sanitizeModelId(migrateRetiredAnthropicModelId(record.analysisModel), fallback.analysisModel),
+    refineModel: sanitizeModelId(migrateRetiredAnthropicModelId(record.refineModel), fallback.refineModel),
+    fallbackModel: sanitizeModelId(migrateRetiredAnthropicModelId(record.fallbackModel), fallback.fallbackModel),
     temperature: clampNumber(record.temperature, fallback.temperature, 0, 2),
     maxOutputTokens: isCurrentVersion(record)
       ? clampInteger(record.maxOutputTokens, fallback.maxOutputTokens, 64, ANTHROPIC_MAX_OUTPUT_TOKENS_LIMIT)

@@ -5,7 +5,7 @@ import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { WorkItem, WorkItemType, Priority, Risk, CreateWorkItemArgs, UpdateWorkItemArgs, AppMode, SavedTranscript, ADOConfig, FilterState, FilterArgs, VisualArgs, DeleteArgs, SwitchModeArgs, FIBONACCI_SEQUENCE, SearchMode, PushedItemLog, ContextSource, WorkItemContextTrace } from './types';
 import { geminiLive, SessionType, DEFAULT_CONTEXT_POLICY_CONFIG, sanitizeContextPolicyConfig, type AiDiagnosticsSnapshot, type AiProviderCatalog, type ContextPolicyConfig } from './services/geminiLiveService';
 import { DEFAULT_PROVIDER_SELECTION, sanitizeProviderSelection, type ProviderSelection, type TranscriptionProviderId, type WriterProviderId } from './config/providerContracts';
-import { DEFAULT_WRITER_PROVIDER_RUNTIME_CONFIG, sanitizeWriterProviderRuntimeConfig, type AnthropicWriterRuntimeConfig, type OpenAIWriterRuntimeConfig, type WriterProviderRuntimeConfig } from './config/providerRuntimeConfig';
+import { DEFAULT_WRITER_PROVIDER_RUNTIME_CONFIG, listRetiredModelReplacements, sanitizeWriterProviderRuntimeConfig, type RetiredModelReplacement, type AnthropicWriterRuntimeConfig, type OpenAIWriterRuntimeConfig, type WriterProviderRuntimeConfig } from './config/providerRuntimeConfig';
 import { OPENAI_REASONING_EFFORTS, OPENAI_RESPONSES_MODEL_OPTIONS, doesOpenAiModelSupportTemperature, getOpenAiModelCapabilities, type OpenAiReasoningEffort } from './config/openAiModelCatalog';
 import { pushToADO } from './services/adoService';
 import { parseDocument } from './services/documentUtils';
@@ -346,6 +346,19 @@ export default function App() {
           return sanitizeWriterProviderRuntimeConfig(JSON.parse(saved));
       } catch {
           return { ...DEFAULT_WRITER_PROVIDER_RUNTIME_CONFIG };
+      }
+  });
+  // Saved settings that still name a retired model are switched to its successor on load; list them so the switch is visible.
+  const [retiredModelNotes, setRetiredModelNotes] = useState<RetiredModelReplacement[]>(() => {
+      try {
+          const saved = localStorage.getItem('semantic_lens_writer_provider_runtime_config');
+          const notes = saved ? listRetiredModelReplacements(JSON.parse(saved)) : [];
+          for (const note of notes) {
+              console.warn(`Retired model ${note.provider}.${note.field}=${note.from} replaced with ${note.to}`);
+          }
+          return notes;
+      } catch {
+          return [];
       }
   });
   const [contextPolicyConfig, setContextPolicyConfig] = useState<ContextPolicyConfig>(() => {
@@ -1643,7 +1656,7 @@ export default function App() {
                                           </div>
                                       )}
                                       <div className="grid grid-cols-2 gap-3">
-                                          <input type="number" min={5000} max={60000} step={1000} className="w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm" placeholder="Timeout ms" value={writerProviderRuntimeConfig.openai.requestTimeoutMs} onChange={e => handleOpenAiRuntimeConfigChange('requestTimeoutMs', Number(e.target.value))} />
+                                          <input type="number" min={5000} max={900000} step={1000} className="w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm" placeholder="Timeout ms" value={writerProviderRuntimeConfig.openai.requestTimeoutMs} onChange={e => handleOpenAiRuntimeConfigChange('requestTimeoutMs', Number(e.target.value))} />
                                           <input type="number" min={0} max={4} step={1} className="w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm" placeholder="Retries" value={writerProviderRuntimeConfig.openai.maxRetries} onChange={e => handleOpenAiRuntimeConfigChange('maxRetries', Number(e.target.value))} />
                                       </div>
                                   </div>
@@ -1658,7 +1671,7 @@ export default function App() {
                                           <input type="number" min={64} max={128000} step={1} className="w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm" placeholder="Max output tokens" value={writerProviderRuntimeConfig.anthropic.maxOutputTokens} onChange={e => handleAnthropicRuntimeConfigChange('maxOutputTokens', Number(e.target.value))} />
                                       </div>
                                       <div className="grid grid-cols-2 gap-3">
-                                          <input type="number" min={5000} max={60000} step={1000} className="w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm" placeholder="Timeout ms" value={writerProviderRuntimeConfig.anthropic.requestTimeoutMs} onChange={e => handleAnthropicRuntimeConfigChange('requestTimeoutMs', Number(e.target.value))} />
+                                          <input type="number" min={5000} max={900000} step={1000} className="w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm" placeholder="Timeout ms" value={writerProviderRuntimeConfig.anthropic.requestTimeoutMs} onChange={e => handleAnthropicRuntimeConfigChange('requestTimeoutMs', Number(e.target.value))} />
                                           <input type="number" min={0} max={4} step={1} className="w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm" placeholder="Retries" value={writerProviderRuntimeConfig.anthropic.maxRetries} onChange={e => handleAnthropicRuntimeConfigChange('maxRetries', Number(e.target.value))} />
                                       </div>
                                   </div>
@@ -2028,6 +2041,20 @@ export default function App() {
       {analysisProgress && (
         <div role="status" aria-live="polite" className="absolute top-20 left-1/2 -translate-x-1/2 bg-blue-950/90 px-5 py-2 rounded-full border border-blue-500/50 text-sm text-blue-100 z-[70]">
           {analysisProgress.label ? `${analysisProgress.label}: ` : ''}Analysing transcript{analysisProgress.total > 1 ? ` — part ${analysisProgress.current} of ${analysisProgress.total}` : '…'}
+        </div>
+      )}
+      {retiredModelNotes.length > 0 && (
+        <div role="status" className="absolute top-32 left-6 max-w-md p-4 rounded-lg border text-sm z-[70] bg-amber-950/95 border-amber-500/60 text-amber-100">
+          <div className="flex items-start justify-between gap-3">
+            <div className="font-semibold">Retired AI models replaced in your saved settings</div>
+            <button type="button" className="text-xs underline opacity-80" onClick={() => setRetiredModelNotes([])}>Dismiss</button>
+          </div>
+          <ul className="mt-2 list-disc pl-5 space-y-1 text-xs">
+            {retiredModelNotes.map((note, index) => (
+              <li key={index}>{note.provider === 'openai' ? 'OpenAI' : 'Anthropic'} {note.field.replace('Model', '')} model: {note.from} → {note.to}</li>
+            ))}
+          </ul>
+          <div className="mt-2 text-xs opacity-80">The provider shut these models down. You can pick another model under Settings → AI Providers.</div>
         </div>
       )}
       {analysisNotice && (

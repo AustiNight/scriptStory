@@ -6,7 +6,8 @@ export type OpenAiReasoningEffort =
   | "low"
   | "medium"
   | "high"
-  | "xhigh";
+  | "xhigh"
+  | "max";
 
 export interface OpenAiModelCapabilities {
   id: string;
@@ -31,37 +32,76 @@ const ALL_REASONING_EFFORTS: readonly OpenAiReasoningEffort[] = Object.freeze([
   "medium",
   "high",
   "xhigh",
+  "max",
 ]);
 
+/**
+ * Responses-compatible OpenAI models offered in the picker.
+ * Checked against the live GET /v1/models list and probed on 2026-12-09:
+ * the gpt-6 / gpt-5.6 models accept reasoning effort none|low|medium|high|xhigh|max
+ * (gpt-6.2-sol: low..max, no "none") and accept temperature only with effort "none".
+ * gpt-4.1, gpt-4.1-mini, gpt-4.1-nano, gpt-5, gpt-5-mini, gpt-5-nano and
+ * gpt-5.2-codex were removed: retired or shutting down (see RETIRED_OPENAI_MODEL_SUCCESSORS).
+ */
 const OPENAI_MODELS: readonly OpenAiModelCapabilities[] = Object.freeze([
   {
-    id: "gpt-4.1",
-    label: "GPT-4.1",
+    id: "gpt-6.2-sol",
+    label: "GPT-6.2 Sol",
     supportedApis: Object.freeze(["responses", "chat_completions"]),
-    supportsReasoning: false,
-    supportedReasoningEfforts: Object.freeze([]),
-    defaultReasoningEffort: null,
-    temperatureSupport: "always",
+    supportsReasoning: true,
+    supportedReasoningEfforts: Object.freeze(["low", "medium", "high", "xhigh", "max"]),
+    defaultReasoningEffort: "medium",
+    temperatureSupport: "never",
     supportsMaxOutputTokens: true,
   },
   {
-    id: "gpt-4.1-mini",
-    label: "GPT-4.1 Mini",
+    id: "gpt-6.1-terra",
+    label: "GPT-6.1 Terra",
     supportedApis: Object.freeze(["responses", "chat_completions"]),
-    supportsReasoning: false,
-    supportedReasoningEfforts: Object.freeze([]),
-    defaultReasoningEffort: null,
-    temperatureSupport: "always",
+    supportsReasoning: true,
+    supportedReasoningEfforts: Object.freeze(["none", "low", "medium", "high", "xhigh", "max"]),
+    defaultReasoningEffort: "none",
+    temperatureSupport: "reasoning_none",
     supportsMaxOutputTokens: true,
   },
   {
-    id: "gpt-4.1-nano",
-    label: "GPT-4.1 Nano",
+    id: "gpt-6-luna",
+    label: "GPT-6 Luna",
     supportedApis: Object.freeze(["responses", "chat_completions"]),
-    supportsReasoning: false,
-    supportedReasoningEfforts: Object.freeze([]),
-    defaultReasoningEffort: null,
-    temperatureSupport: "always",
+    supportsReasoning: true,
+    supportedReasoningEfforts: Object.freeze(["none", "low", "medium", "high", "xhigh", "max"]),
+    defaultReasoningEffort: "none",
+    temperatureSupport: "reasoning_none",
+    supportsMaxOutputTokens: true,
+  },
+  {
+    id: "gpt-5.6-sol",
+    label: "GPT-5.6 Sol",
+    supportedApis: Object.freeze(["responses", "chat_completions"]),
+    supportsReasoning: true,
+    supportedReasoningEfforts: Object.freeze(["none", "low", "medium", "high", "xhigh", "max"]),
+    defaultReasoningEffort: "none",
+    temperatureSupport: "reasoning_none",
+    supportsMaxOutputTokens: true,
+  },
+  {
+    id: "gpt-5.6-terra",
+    label: "GPT-5.6 Terra",
+    supportedApis: Object.freeze(["responses", "chat_completions"]),
+    supportsReasoning: true,
+    supportedReasoningEfforts: Object.freeze(["none", "low", "medium", "high", "xhigh", "max"]),
+    defaultReasoningEffort: "none",
+    temperatureSupport: "reasoning_none",
+    supportsMaxOutputTokens: true,
+  },
+  {
+    id: "gpt-5.6-luna",
+    label: "GPT-5.6 Luna",
+    supportedApis: Object.freeze(["responses", "chat_completions"]),
+    supportsReasoning: true,
+    supportedReasoningEfforts: Object.freeze(["none", "low", "medium", "high", "xhigh", "max"]),
+    defaultReasoningEffort: "none",
+    temperatureSupport: "reasoning_none",
     supportsMaxOutputTokens: true,
   },
   {
@@ -74,47 +114,33 @@ const OPENAI_MODELS: readonly OpenAiModelCapabilities[] = Object.freeze([
     temperatureSupport: "reasoning_none",
     supportsMaxOutputTokens: true,
   },
-  {
-    id: "gpt-5",
-    label: "GPT-5",
-    supportedApis: Object.freeze(["responses", "chat_completions"]),
-    supportsReasoning: true,
-    supportedReasoningEfforts: Object.freeze(["minimal", "low", "medium", "high"]),
-    defaultReasoningEffort: "medium",
-    temperatureSupport: "never",
-    supportsMaxOutputTokens: true,
-  },
-  {
-    id: "gpt-5-mini",
-    label: "GPT-5 Mini",
-    supportedApis: Object.freeze(["responses", "chat_completions"]),
-    supportsReasoning: true,
-    supportedReasoningEfforts: Object.freeze(["minimal", "low", "medium", "high"]),
-    defaultReasoningEffort: "medium",
-    temperatureSupport: "never",
-    supportsMaxOutputTokens: true,
-  },
-  {
-    id: "gpt-5-nano",
-    label: "GPT-5 Nano",
-    supportedApis: Object.freeze(["responses", "chat_completions"]),
-    supportsReasoning: true,
-    supportedReasoningEfforts: Object.freeze(["minimal", "low", "medium", "high"]),
-    defaultReasoningEffort: "medium",
-    temperatureSupport: "never",
-    supportsMaxOutputTokens: true,
-  },
-  {
-    id: "gpt-5.2-codex",
-    label: "GPT-5.2 Codex",
-    supportedApis: Object.freeze(["responses"]),
-    supportsReasoning: true,
-    supportedReasoningEfforts: Object.freeze(["low", "medium", "high", "xhigh"]),
-    defaultReasoningEffort: "medium",
-    temperatureSupport: "never",
-    supportsMaxOutputTokens: true,
-  },
 ]);
+
+/**
+ * Retired or shutting-down model ids that saved settings may still hold, mapped to
+ * the successor OpenAI's deprecation page names. Applied where settings are read;
+ * the UI lists every replacement it made (see listRetiredModelReplacements).
+ */
+export const RETIRED_OPENAI_MODEL_SUCCESSORS: Readonly<Record<string, string>> = Object.freeze({
+  "gpt-4.1": "gpt-6-luna",
+  "gpt-4.1-2025-04-14": "gpt-6-luna",
+  "gpt-4.1-mini": "gpt-6-luna",
+  "gpt-4.1-mini-2025-04-14": "gpt-6-luna",
+  "gpt-4.1-nano": "gpt-5.6-luna",
+  "gpt-4.1-nano-2025-04-14": "gpt-5.6-luna",
+  "gpt-5": "gpt-6.2-sol",
+  "gpt-5-2025-08-07": "gpt-6.2-sol",
+  "gpt-5-mini": "gpt-6.1-terra",
+  "gpt-5-mini-2025-08-07": "gpt-6.1-terra",
+  "gpt-5-nano": "gpt-6-luna",
+  "gpt-5-nano-2025-08-07": "gpt-6-luna",
+  "gpt-5.2-codex": "gpt-5.6-sol",
+});
+
+export const migrateRetiredOpenAiModelId = (value: unknown): unknown =>
+  typeof value === "string" && Object.prototype.hasOwnProperty.call(RETIRED_OPENAI_MODEL_SUCCESSORS, value.trim())
+    ? RETIRED_OPENAI_MODEL_SUCCESSORS[value.trim()]
+    : value;
 
 const OPENAI_MODEL_MAP: ReadonlyMap<string, OpenAiModelCapabilities> = new Map(
   OPENAI_MODELS.map((model) => [model.id, model]),
@@ -127,7 +153,7 @@ export const OPENAI_RESPONSES_MODEL_OPTIONS: readonly OpenAiModelOption[] = Obje
   })),
 );
 
-const DEFAULT_OPENAI_RESPONSES_MODEL_ID = "gpt-4.1-mini";
+const DEFAULT_OPENAI_RESPONSES_MODEL_ID = "gpt-6-luna";
 
 const DEFAULT_OPENAI_RESPONSES_MODEL =
   OPENAI_MODEL_MAP.get(DEFAULT_OPENAI_RESPONSES_MODEL_ID) || OPENAI_MODELS[0];
@@ -143,7 +169,8 @@ export const isSupportedOpenAiResponsesModel = (modelId: unknown): modelId is st
   return Boolean(capability && capability.supportedApis.includes("responses"));
 };
 
-export const sanitizeOpenAiResponsesModelId = (value: unknown, fallback: string): string => {
+export const sanitizeOpenAiResponsesModelId = (rawValue: unknown, fallback: string): string => {
+  const value = migrateRetiredOpenAiModelId(rawValue);
   if (isSupportedOpenAiResponsesModel(value)) {
     return value;
   }

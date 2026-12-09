@@ -131,7 +131,8 @@ export class GeminiWriter
       }
 
       const response = await this.ai.models.generateContent({
-        model: "gemini-3-pro-preview",
+        // gemini-3-pro-preview was shut down 2026-03-09; gemini-3.1-pro-preview is its named successor.
+        model: "gemini-3.1-pro-preview",
         contents: [{ role: "user", parts }],
         config: { tools: GEMINI_ANALYST_TOOLS },
       });

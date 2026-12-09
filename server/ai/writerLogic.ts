@@ -1,22 +1,21 @@
 import type { ContextSourceInput, WorkItemInput } from "./types.ts";
 import type { NormalizedToolCall } from "./toolCallContracts.ts";
 
-const MAX_SOURCE_CONTENT_CHARS = 15_000;
-
 export const isTextSource = (source: ContextSourceInput): boolean =>
   !source.mimeType || source.mimeType.startsWith("text/") || source.mimeType === "application/json";
 
 export const isImageSource = (source: ContextSourceInput): boolean =>
   Boolean(source.mimeType && source.mimeType.startsWith("image/"));
 
+/**
+ * Full text of every enabled knowledge-base source. Sources are sent whole: the
+ * old 15,000-character cut silently dropped the rest of long documents. If the
+ * total ever exceeds the model's context window, the provider returns an error
+ * that the app shows, rather than the model quietly working from part of a file.
+ */
 export const buildKnowledgeBaseText = (textSources: ContextSourceInput[]): string =>
   textSources
-    .map((source) => {
-      const truncated = source.content.slice(0, MAX_SOURCE_CONTENT_CHARS);
-      const suffix =
-        source.content.length > MAX_SOURCE_CONTENT_CHARS ? "\n[truncated]" : "";
-      return `\n-- SOURCE: ${source.name} (${source.type}) --\n${truncated}${suffix}`;
-    })
+    .map((source) => `\n-- SOURCE: ${source.name} (${source.type}) --\n${source.content}`)
     .join("\n");
 
 export const buildSummarizePrompt = (transcript: string): string => `

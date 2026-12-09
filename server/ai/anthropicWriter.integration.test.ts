@@ -13,10 +13,10 @@ import {
 } from "./test-fixtures/writerRegressionFixtures.ts";
 
 const defaultAnthropicConfig = {
-  summaryModel: "claude-3-5-haiku-latest",
-  analysisModel: "claude-3-5-sonnet-latest",
-  refineModel: "claude-3-5-haiku-latest",
-  fallbackModel: "claude-3-5-haiku-latest",
+  summaryModel: "claude-haiku-4-5-20251001",
+  analysisModel: "claude-sonnet-4-6",
+  refineModel: "claude-haiku-4-5-20251001",
+  fallbackModel: "claude-haiku-4-5-20251001",
   temperature: 0.2,
   maxOutputTokens: 900,
   requestTimeoutMs: 20_000,
@@ -120,7 +120,7 @@ test("AnthropicWriter analyze: regression fixtures preserve tool-call structure 
   }
 
   assert.equal(modelSelections.length, WRITER_REGRESSION_FIXTURES.length);
-  assert.ok(modelSelections.every((model) => model === "claude-3-5-sonnet-latest"));
+  assert.ok(modelSelections.every((model) => model === "claude-sonnet-4-6"));
 });
 
 test("AnthropicWriter analyze: transient failure retries/fallback uses fallback model", async () => {
@@ -156,7 +156,7 @@ test("AnthropicWriter analyze: transient failure retries/fallback uses fallback 
     },
   );
 
-  assert.deepEqual(modelSelections, ["claude-3-5-sonnet-latest", "claude-3-5-haiku-latest"]);
+  assert.deepEqual(modelSelections, ["claude-sonnet-4-6", "claude-haiku-4-5-20251001"]);
   assert.deepEqual(toolCalls, fixture.expectedToolCalls);
 });
 
@@ -213,7 +213,7 @@ test("AnthropicWriter analyze: timeout on primary model falls back cleanly", asy
     },
   );
 
-  assert.deepEqual(modelSelections, ["claude-3-5-sonnet-latest", "claude-3-5-haiku-latest"]);
+  assert.deepEqual(modelSelections, ["claude-sonnet-4-6", "claude-haiku-4-5-20251001"]);
   assert.deepEqual(toolCalls, fixture.expectedToolCalls);
 });
 
@@ -351,7 +351,7 @@ test("AnthropicWriter analyze: truncated stream is reported, not silently droppe
   );
 
   // One streamed request; the cut-off is surfaced so the caller can split and retry.
-  assert.deepEqual(modelSelections, ["claude-3-5-sonnet-latest"]);
+  assert.deepEqual(modelSelections, ["claude-sonnet-4-6"]);
   assert.deepEqual(streamFlags, [true]);
   assert.equal(result.truncated, true);
   assert.equal(result.droppedInvalidCalls, 1);
