@@ -5,7 +5,7 @@ import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react'
 import { WorkItem, WorkItemType, Priority, Risk, CreateWorkItemArgs, UpdateWorkItemArgs, AppMode, SavedTranscript, ADOConfig, FilterState, FilterArgs, VisualArgs, DeleteArgs, SwitchModeArgs, FIBONACCI_SEQUENCE, SearchMode, PushedItemLog, ContextSource, WorkItemContextTrace } from './types';
 import { geminiLive, SessionType, DEFAULT_CONTEXT_POLICY_CONFIG, sanitizeContextPolicyConfig, type AiDiagnosticsSnapshot, type AiProviderCatalog, type ContextPolicyConfig } from './services/geminiLiveService';
 import { DEFAULT_PROVIDER_SELECTION, sanitizeProviderSelection, type ProviderSelection, type TranscriptionProviderId, type WriterProviderId } from './config/providerContracts';
-import { DEFAULT_WRITER_PROVIDER_RUNTIME_CONFIG, listRetiredModelReplacements, sanitizeWriterProviderRuntimeConfig, type RetiredModelReplacement, type AnthropicWriterRuntimeConfig, type OpenAIWriterRuntimeConfig, type WriterProviderRuntimeConfig } from './config/providerRuntimeConfig';
+import { DEFAULT_WRITER_PROVIDER_RUNTIME_CONFIG, anthropicModelAcceptsTemperature, listRetiredModelReplacements, sanitizeWriterProviderRuntimeConfig, type RetiredModelReplacement, type AnthropicWriterRuntimeConfig, type OpenAIWriterRuntimeConfig, type WriterProviderRuntimeConfig } from './config/providerRuntimeConfig';
 import { OPENAI_REASONING_EFFORTS, OPENAI_RESPONSES_MODEL_OPTIONS, doesOpenAiModelSupportTemperature, getOpenAiModelCapabilities, type OpenAiReasoningEffort } from './config/openAiModelCatalog';
 import { pushToADO } from './services/adoService';
 import { parseDocument } from './services/documentUtils';
@@ -354,7 +354,7 @@ export default function App() {
           const saved = localStorage.getItem('semantic_lens_writer_provider_runtime_config');
           const notes = saved ? listRetiredModelReplacements(JSON.parse(saved)) : [];
           for (const note of notes) {
-              console.warn(`Retired model ${note.provider}.${note.field}=${note.from} replaced with ${note.to}`);
+              console.warn(`${note.reason === 'retired' ? 'Retired model' : 'Previous default model'} ${note.provider}.${note.field}=${note.from} replaced with ${note.to}`);
           }
           return notes;
       } catch {
@@ -463,6 +463,12 @@ export default function App() {
       ),
       [selectedOpenAiModelIds, writerProviderRuntimeConfig.openai.reasoningEffort],
   );
+  const anthropicSupportsTemperatureConfig = [
+      writerProviderRuntimeConfig.anthropic.summaryModel,
+      writerProviderRuntimeConfig.anthropic.analysisModel,
+      writerProviderRuntimeConfig.anthropic.refineModel,
+      writerProviderRuntimeConfig.anthropic.fallbackModel,
+  ].some(anthropicModelAcceptsTemperature);
 
   // -- Refs --
   const prevMeetingState = useRef(false);
@@ -1667,8 +1673,15 @@ export default function App() {
                                       <input type="text" className="w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm" placeholder="Refine model" value={writerProviderRuntimeConfig.anthropic.refineModel} onChange={e => handleAnthropicRuntimeConfigChange('refineModel', e.target.value)} />
                                       <input type="text" className="w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm" placeholder="Fallback model" value={writerProviderRuntimeConfig.anthropic.fallbackModel} onChange={e => handleAnthropicRuntimeConfigChange('fallbackModel', e.target.value)} />
                                       <div className="grid grid-cols-2 gap-3">
-                                          <input type="number" min={0} max={2} step={0.1} className="w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm" placeholder="Temperature" value={writerProviderRuntimeConfig.anthropic.temperature} onChange={e => handleAnthropicRuntimeConfigChange('temperature', Number(e.target.value))} />
-                                          <input type="number" min={64} max={128000} step={1} className="w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm" placeholder="Max output tokens" value={writerProviderRuntimeConfig.anthropic.maxOutputTokens} onChange={e => handleAnthropicRuntimeConfigChange('maxOutputTokens', Number(e.target.value))} />
+                                          {anthropicSupportsTemperatureConfig && (
+                                              <input type="number" min={0} max={2} step={0.1} className="w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm" placeholder="Temperature" value={writerProviderRuntimeConfig.anthropic.temperature} onChange={e => handleAnthropicRuntimeConfigChange('temperature', Number(e.target.value))} />
+                                          )}
+                                          <input type="number" min={64} max={128000} step={1} className={`w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm ${anthropicSupportsTemperatureConfig ? '' : 'col-span-2'}`} placeholder="Max output tokens" value={writerProviderRuntimeConfig.anthropic.maxOutputTokens} onChange={e => handleAnthropicRuntimeConfigChange('maxOutputTokens', Number(e.target.value))} />
+                                      </div>
+                                      <div className="text-[11px] text-slate-500">
+                                          {anthropicSupportsTemperatureConfig
+                                              ? 'Temperature is sent only to the selected models that accept it (Claude Haiku 4.5, Sonnet 4.6, Opus 4.6); current Claude models reject it.'
+                                              : 'Temperature is hidden because none of the selected Anthropic models accept it; current Claude models choose their own sampling.'}
                                       </div>
                                       <div className="grid grid-cols-2 gap-3">
                                           <input type="number" min={5000} max={900000} step={1000} className="w-full bg-black/50 border border-white/10 rounded px-3 py-2 text-sm" placeholder="Timeout ms" value={writerProviderRuntimeConfig.anthropic.requestTimeoutMs} onChange={e => handleAnthropicRuntimeConfigChange('requestTimeoutMs', Number(e.target.value))} />
@@ -2046,15 +2059,15 @@ export default function App() {
       {retiredModelNotes.length > 0 && (
         <div role="status" className="absolute top-32 left-6 max-w-md p-4 rounded-lg border text-sm z-[70] bg-amber-950/95 border-amber-500/60 text-amber-100">
           <div className="flex items-start justify-between gap-3">
-            <div className="font-semibold">Retired AI models replaced in your saved settings</div>
+            <div className="font-semibold">AI models updated in your saved settings</div>
             <button type="button" className="text-xs underline opacity-80" onClick={() => setRetiredModelNotes([])}>Dismiss</button>
           </div>
           <ul className="mt-2 list-disc pl-5 space-y-1 text-xs">
             {retiredModelNotes.map((note, index) => (
-              <li key={index}>{note.provider === 'openai' ? 'OpenAI' : 'Anthropic'} {note.field.replace('Model', '')} model: {note.from} → {note.to}</li>
+              <li key={index}>{note.provider === 'openai' ? 'OpenAI' : 'Anthropic'} {note.field.replace('Model', '')} model: {note.from} → {note.to} ({note.reason === 'retired' ? 'shut down by the provider' : 'previous default, now the current model'})</li>
             ))}
           </ul>
-          <div className="mt-2 text-xs opacity-80">The provider shut these models down. You can pick another model under Settings → AI Providers.</div>
+          <div className="mt-2 text-xs opacity-80">You can pick another model under Settings → AI Providers.</div>
         </div>
       )}
       {analysisNotice && (

@@ -13,14 +13,14 @@ import {
 } from "./test-fixtures/writerRegressionFixtures.ts";
 
 const defaultAnthropicConfig = {
-  summaryModel: "claude-haiku-4-5-20251001",
-  analysisModel: "claude-sonnet-4-6",
-  refineModel: "claude-haiku-4-5-20251001",
-  fallbackModel: "claude-haiku-4-5-20251001",
+  summaryModel: "claude-haiku-5-5",
+  analysisModel: "claude-sonnet-5-5",
+  refineModel: "claude-haiku-5-5",
+  fallbackModel: "claude-haiku-5-5",
   temperature: 0.2,
   maxOutputTokens: 900,
   requestTimeoutMs: 20_000,
-  configVersion: 2,
+  configVersion: 3,
   maxRetries: 1,
 };
 
@@ -120,7 +120,7 @@ test("AnthropicWriter analyze: regression fixtures preserve tool-call structure 
   }
 
   assert.equal(modelSelections.length, WRITER_REGRESSION_FIXTURES.length);
-  assert.ok(modelSelections.every((model) => model === "claude-sonnet-4-6"));
+  assert.ok(modelSelections.every((model) => model === "claude-sonnet-5-5"));
 });
 
 test("AnthropicWriter analyze: transient failure retries/fallback uses fallback model", async () => {
@@ -156,7 +156,7 @@ test("AnthropicWriter analyze: transient failure retries/fallback uses fallback 
     },
   );
 
-  assert.deepEqual(modelSelections, ["claude-sonnet-4-6", "claude-haiku-4-5-20251001"]);
+  assert.deepEqual(modelSelections, ["claude-sonnet-5-5", "claude-haiku-5-5"]);
   assert.deepEqual(toolCalls, fixture.expectedToolCalls);
 });
 
@@ -213,7 +213,7 @@ test("AnthropicWriter analyze: timeout on primary model falls back cleanly", asy
     },
   );
 
-  assert.deepEqual(modelSelections, ["claude-sonnet-4-6", "claude-haiku-4-5-20251001"]);
+  assert.deepEqual(modelSelections, ["claude-sonnet-5-5", "claude-haiku-5-5"]);
   assert.deepEqual(toolCalls, fixture.expectedToolCalls);
 });
 
@@ -351,7 +351,7 @@ test("AnthropicWriter analyze: truncated stream is reported, not silently droppe
   );
 
   // One streamed request; the cut-off is surfaced so the caller can split and retry.
-  assert.deepEqual(modelSelections, ["claude-sonnet-4-6"]);
+  assert.deepEqual(modelSelections, ["claude-sonnet-5-5"]);
   assert.deepEqual(streamFlags, [true]);
   assert.equal(result.truncated, true);
   assert.equal(result.droppedInvalidCalls, 1);
@@ -368,7 +368,7 @@ test("AnthropicWriter analyze: saved pre-v2 config with the old 900-token cap is
   const writer = new AnthropicWriter("test-api-key", { fetchImpl, sleep: async () => undefined, random: () => 0 });
   const { configVersion: _ignored, ...legacyConfig } = defaultAnthropicConfig;
   await writer.analyzeMeetingTranscript("we need a login page", "", [], legacyConfig);
-  assert.deepEqual(maxTokens, [64_000]);
+  assert.deepEqual(maxTokens, [128_000]);
 });
 
 test("AnthropicWriter analyze: decomposition follow-up pass expands epic into feature/story when missing", async () => {
@@ -459,4 +459,40 @@ test("AnthropicWriter analyze: decomposition follow-up pass expands epic into fe
   assert.ok(createTypes.includes("EPIC"));
   assert.ok(createTypes.includes("FEATURE"));
   assert.ok(createTypes.includes("STORY"));
+});
+
+test("AnthropicWriter: temperature only goes to models that accept it; max_tokens respects the model ceiling", async () => {
+  const payloads: Array<Record<string, unknown>> = [];
+  const fetchImpl: AnthropicFetchLike = async (_url, init) => {
+    payloads.push(JSON.parse(String(init?.body || "{}")) as Record<string, unknown>);
+    return new Response(JSON.stringify({ content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  const writer = new AnthropicWriter("test-api-key", { fetchImpl, sleep: async () => undefined, random: () => 0 });
+  const base = { ...defaultAnthropicConfig, maxOutputTokens: 128_000 };
+  await writer.summarizeTranscript("t", { ...base, summaryModel: "claude-haiku-5-5" });
+  await writer.summarizeTranscript("t", { ...base, summaryModel: "claude-sonnet-4-6" });
+  await writer.summarizeTranscript("t", { ...base, summaryModel: "claude-haiku-4-5-20251001" });
+
+  assert.equal("temperature" in payloads[0], false);
+  assert.equal(payloads[0].max_tokens, 128_000);
+  assert.equal(payloads[1].temperature, 0.2);
+  assert.equal(payloads[1].max_tokens, 128_000);
+  assert.equal(payloads[2].temperature, 0.2);
+  assert.equal(payloads[2].max_tokens, 64_000);
+});
+
+test("AnthropicWriter analyze: a refusal is reported as an error, not an empty result", async () => {
+  const fetchImpl: AnthropicFetchLike = async () =>
+    createStreamResponse([
+      { type: "message_start", message: { id: "m1" } },
+      { type: "message_delta", delta: { stop_reason: "refusal", stop_details: { type: "refusal", category: "cyber" } } },
+    ]);
+  const writer = new AnthropicWriter("test-api-key", { fetchImpl, sleep: async () => undefined, random: () => 0 });
+  await assert.rejects(
+    writer.analyzeMeetingTranscript("we need a login page", "", [], { ...defaultAnthropicConfig, fallbackModel: "claude-sonnet-5-5" }),
+    /declined this request.*category cyber/,
+  );
 });

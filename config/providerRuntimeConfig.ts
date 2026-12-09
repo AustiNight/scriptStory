@@ -23,6 +23,7 @@ export interface AnthropicWriterRuntimeConfig {
   analysisModel: string;
   refineModel: string;
   fallbackModel: string;
+  /** Sent only to models that accept it; see anthropicModelAcceptsTemperature. */
   temperature: number;
   maxOutputTokens: number;
   requestTimeoutMs: number;
@@ -35,8 +36,13 @@ export interface AnthropicWriterRuntimeConfig {
  * v2 (2026-12-08): the old 900-token output cap and 20 s timeout silently cut
  * long backlog analyses short. Saved configs without v2 get the new
  * maxOutputTokens/requestTimeoutMs defaults; other saved choices are kept.
+ * v3 (2026-12-09): Anthropic defaults moved to the current models
+ * (claude-haiku-5-5 / claude-sonnet-5-5, 128k output). Saved configs below v3
+ * that still hold the previous defaults (claude-haiku-4-5-20251001,
+ * claude-sonnet-4-6, 64k) get the new ones; a model the user picked is kept.
+ * The app lists every such change (listRetiredModelReplacements).
  */
-export const WRITER_RUNTIME_CONFIG_VERSION = 2;
+export const WRITER_RUNTIME_CONFIG_VERSION = 3;
 
 /** Output ceilings: the providers' real limits (streaming is used for analysis). */
 export const ANTHROPIC_MAX_OUTPUT_TOKENS_LIMIT = 128_000;
@@ -65,12 +71,12 @@ export const DEFAULT_OPENAI_WRITER_RUNTIME_CONFIG: OpenAIWriterRuntimeConfig = O
 
 export const DEFAULT_ANTHROPIC_WRITER_RUNTIME_CONFIG: AnthropicWriterRuntimeConfig =
   Object.freeze({
-    summaryModel: "claude-haiku-4-5-20251001",
-    analysisModel: "claude-sonnet-4-6",
-    refineModel: "claude-haiku-4-5-20251001",
-    fallbackModel: "claude-haiku-4-5-20251001",
+    summaryModel: "claude-haiku-5-5",
+    analysisModel: "claude-sonnet-5-5",
+    refineModel: "claude-haiku-5-5",
+    fallbackModel: "claude-haiku-5-5",
     temperature: 0.2,
-    maxOutputTokens: 64_000,
+    maxOutputTokens: 128_000,
     requestTimeoutMs: 600_000,
     maxRetries: 2,
     configVersion: WRITER_RUNTIME_CONFIG_VERSION,
@@ -101,31 +107,71 @@ const OPENAI_REASONING_EFFORT_SET = new Set([
 ]);
 
 /**
- * Retired Anthropic ids that saved browser settings may still hold (older builds
- * defaulted to claude-3-5-*). Mapped to a live model that still accepts the
- * temperature this writer sends; the UI lists each replacement it made.
+ * Retired or shutting-down Anthropic ids that saved browser settings may still
+ * hold (older builds defaulted to claude-3-5-*), mapped to the current model of
+ * the same tier. Live 4.x ids (claude-haiku-4-5, claude-sonnet-4-6,
+ * claude-opus-4-6/4-7/4-8) are not in this table and stay selectable.
+ * The UI lists each replacement it made.
  */
 export const RETIRED_ANTHROPIC_MODEL_SUCCESSORS: Readonly<Record<string, string>> = Object.freeze({
-  "claude-3-5-haiku-latest": "claude-haiku-4-5-20251001",
-  "claude-3-5-haiku-20241022": "claude-haiku-4-5-20251001",
-  "claude-3-haiku-20240307": "claude-haiku-4-5-20251001",
-  "claude-3-5-sonnet-latest": "claude-sonnet-4-6",
-  "claude-3-5-sonnet-20241022": "claude-sonnet-4-6",
-  "claude-3-5-sonnet-20240620": "claude-sonnet-4-6",
-  "claude-3-7-sonnet-latest": "claude-sonnet-4-6",
-  "claude-3-7-sonnet-20250219": "claude-sonnet-4-6",
-  "claude-3-sonnet-20240229": "claude-sonnet-4-6",
-  "claude-sonnet-4-0": "claude-sonnet-4-6",
-  "claude-sonnet-4-20250514": "claude-sonnet-4-6",
-  "claude-sonnet-4-5": "claude-sonnet-4-6",
-  "claude-sonnet-4-5-20250929": "claude-sonnet-4-6",
-  "claude-3-opus-latest": "claude-opus-4-6",
-  "claude-3-opus-20240229": "claude-opus-4-6",
-  "claude-opus-4-0": "claude-opus-4-6",
-  "claude-opus-4-20250514": "claude-opus-4-6",
-  "claude-opus-4-1": "claude-opus-4-6",
-  "claude-opus-4-1-20250805": "claude-opus-4-6",
+  "claude-3-5-haiku-latest": "claude-haiku-5-5",
+  "claude-3-5-haiku-20241022": "claude-haiku-5-5",
+  "claude-3-haiku-20240307": "claude-haiku-5-5",
+  "claude-3-5-sonnet-latest": "claude-sonnet-5-5",
+  "claude-3-5-sonnet-20241022": "claude-sonnet-5-5",
+  "claude-3-5-sonnet-20240620": "claude-sonnet-5-5",
+  "claude-3-7-sonnet-latest": "claude-sonnet-5-5",
+  "claude-3-7-sonnet-20250219": "claude-sonnet-5-5",
+  "claude-3-sonnet-20240229": "claude-sonnet-5-5",
+  "claude-sonnet-4-0": "claude-sonnet-5-5",
+  "claude-sonnet-4-20250514": "claude-sonnet-5-5",
+  "claude-sonnet-4-5": "claude-sonnet-5-5",
+  "claude-sonnet-4-5-20250929": "claude-sonnet-5-5",
+  "claude-3-opus-latest": "claude-opus-5-5",
+  "claude-3-opus-20240229": "claude-opus-5-5",
+  "claude-opus-4-0": "claude-opus-5-5",
+  "claude-opus-4-20250514": "claude-opus-5-5",
+  "claude-opus-4-1": "claude-opus-5-5",
+  "claude-opus-4-1-20250805": "claude-opus-5-5",
+  // Deprecated, shuts down 2027-01-22.
+  "claude-opus-4-5": "claude-opus-5-5",
+  "claude-opus-4-5-20251101": "claude-opus-5-5",
 });
+
+/** Anthropic defaults before v3, replaced on load when the saved config is older than v3. */
+const PREVIOUS_ANTHROPIC_DEFAULTS: Readonly<Record<string, string>> = Object.freeze({
+  summaryModel: "claude-haiku-4-5-20251001",
+  analysisModel: "claude-sonnet-4-6",
+  refineModel: "claude-haiku-4-5-20251001",
+  fallbackModel: "claude-haiku-4-5-20251001",
+});
+const PREVIOUS_ANTHROPIC_DEFAULT_MAX_OUTPUT_TOKENS = 64_000;
+
+/**
+ * Models that still accept `temperature` (checked live 2026-12-09 with
+ * anthropic-version 2023-06-01). claude-haiku-5-5, claude-sonnet-5-5,
+ * claude-opus-5-5 and the other current models return 400
+ * "`temperature` is deprecated for this model", so the writer leaves it out
+ * for every model not listed here and the settings panel says so.
+ */
+const ANTHROPIC_TEMPERATURE_MODEL_PREFIXES = Object.freeze([
+  "claude-haiku-4-5",
+  "claude-sonnet-4-6",
+  "claude-opus-4-6",
+]);
+
+export const anthropicModelAcceptsTemperature = (model: string): boolean =>
+  ANTHROPIC_TEMPERATURE_MODEL_PREFIXES.some((prefix) => model.trim().startsWith(prefix));
+
+/** Provider output ceilings (max_tokens) for live models below the 128k default. */
+const ANTHROPIC_MODEL_OUTPUT_CEILINGS: ReadonlyArray<readonly [string, number]> = Object.freeze([
+  ["claude-haiku-4-5", 64_000],
+] as const);
+
+export const anthropicModelMaxOutputTokens = (model: string): number => {
+  const match = ANTHROPIC_MODEL_OUTPUT_CEILINGS.find(([prefix]) => model.trim().startsWith(prefix));
+  return match ? match[1] : ANTHROPIC_MAX_OUTPUT_TOKENS_LIMIT;
+};
 
 const migrateRetiredAnthropicModelId = (value: unknown): unknown =>
   typeof value === "string" && Object.prototype.hasOwnProperty.call(RETIRED_ANTHROPIC_MODEL_SUCCESSORS, value.trim())
@@ -139,6 +185,8 @@ export interface RetiredModelReplacement {
   field: (typeof MODEL_FIELDS)[number];
   from: string;
   to: string;
+  /** "retired": the provider shut the old model down; "new-default": it was the previous default. */
+  reason: "retired" | "new-default";
 }
 
 /**
@@ -169,7 +217,14 @@ export const listRetiredModelReplacements = (value: unknown): RetiredModelReplac
       const raw = providerRecord[field];
       const id = typeof raw === "string" ? raw.trim() : "";
       if (id && Object.prototype.hasOwnProperty.call(table, id)) {
-        replacements.push({ provider, field, from: id, to: table[id] });
+        replacements.push({ provider, field, from: id, to: table[id], reason: "retired" });
+      } else if (
+        provider === "anthropic" &&
+        id &&
+        !isAtLeastVersion(providerRecord, 3) &&
+        PREVIOUS_ANTHROPIC_DEFAULTS[field] === id
+      ) {
+        replacements.push({ provider, field, from: id, to: DEFAULT_ANTHROPIC_WRITER_RUNTIME_CONFIG[field], reason: "new-default" });
       }
     }
   }
@@ -237,8 +292,12 @@ const clampInteger = (value: unknown, fallback: number, min: number, max: number
   return rounded;
 };
 
-const isCurrentVersion = (record: Record<string, unknown>): boolean =>
-  typeof record.configVersion === "number" && record.configVersion >= WRITER_RUNTIME_CONFIG_VERSION;
+function isAtLeastVersion(record: Record<string, unknown>, version: number): boolean {
+  return typeof record.configVersion === "number" && record.configVersion >= version;
+}
+
+/** v2 brought the uncapped output/timeout defaults; saved values from v2 on are the user's own. */
+const isCurrentVersion = (record: Record<string, unknown>): boolean => isAtLeastVersion(record, 2);
 
 export const sanitizeOpenAIWriterRuntimeConfig = (value: unknown): OpenAIWriterRuntimeConfig => {
   const fallback = DEFAULT_OPENAI_WRITER_RUNTIME_CONFIG;
@@ -290,6 +349,19 @@ export const sanitizeOpenAIWriterRuntimeConfig = (value: unknown): OpenAIWriterR
   };
 };
 
+/** Retired id -> successor; a pre-v3 previous default -> the current default; anything else unchanged. */
+const upgradeAnthropicModelId = (record: Record<string, unknown>, field: (typeof MODEL_FIELDS)[number]): unknown => {
+  const value = migrateRetiredAnthropicModelId(record[field]);
+  if (
+    typeof value === "string" &&
+    !isAtLeastVersion(record, 3) &&
+    PREVIOUS_ANTHROPIC_DEFAULTS[field] === value.trim()
+  ) {
+    return DEFAULT_ANTHROPIC_WRITER_RUNTIME_CONFIG[field];
+  }
+  return value;
+};
+
 export const sanitizeAnthropicWriterRuntimeConfig = (
   value: unknown,
 ): AnthropicWriterRuntimeConfig => {
@@ -301,14 +373,16 @@ export const sanitizeAnthropicWriterRuntimeConfig = (
   }
 
   return {
-    summaryModel: sanitizeModelId(migrateRetiredAnthropicModelId(record.summaryModel), fallback.summaryModel),
-    analysisModel: sanitizeModelId(migrateRetiredAnthropicModelId(record.analysisModel), fallback.analysisModel),
-    refineModel: sanitizeModelId(migrateRetiredAnthropicModelId(record.refineModel), fallback.refineModel),
-    fallbackModel: sanitizeModelId(migrateRetiredAnthropicModelId(record.fallbackModel), fallback.fallbackModel),
+    summaryModel: sanitizeModelId(upgradeAnthropicModelId(record, "summaryModel"), fallback.summaryModel),
+    analysisModel: sanitizeModelId(upgradeAnthropicModelId(record, "analysisModel"), fallback.analysisModel),
+    refineModel: sanitizeModelId(upgradeAnthropicModelId(record, "refineModel"), fallback.refineModel),
+    fallbackModel: sanitizeModelId(upgradeAnthropicModelId(record, "fallbackModel"), fallback.fallbackModel),
     temperature: clampNumber(record.temperature, fallback.temperature, 0, 2),
-    maxOutputTokens: isCurrentVersion(record)
-      ? clampInteger(record.maxOutputTokens, fallback.maxOutputTokens, 64, ANTHROPIC_MAX_OUTPUT_TOKENS_LIMIT)
-      : fallback.maxOutputTokens,
+    maxOutputTokens:
+      isCurrentVersion(record) &&
+      !(!isAtLeastVersion(record, 3) && record.maxOutputTokens === PREVIOUS_ANTHROPIC_DEFAULT_MAX_OUTPUT_TOKENS)
+        ? clampInteger(record.maxOutputTokens, fallback.maxOutputTokens, 64, ANTHROPIC_MAX_OUTPUT_TOKENS_LIMIT)
+        : fallback.maxOutputTokens,
     requestTimeoutMs: isCurrentVersion(record)
       ? clampInteger(record.requestTimeoutMs, fallback.requestTimeoutMs, 5_000, WRITER_REQUEST_TIMEOUT_LIMIT_MS)
       : fallback.requestTimeoutMs,

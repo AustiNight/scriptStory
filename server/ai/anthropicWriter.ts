@@ -1,5 +1,7 @@
 import {
   DEFAULT_ANTHROPIC_WRITER_RUNTIME_CONFIG,
+  anthropicModelAcceptsTemperature,
+  anthropicModelMaxOutputTokens,
   sanitizeAnthropicWriterRuntimeConfig,
   type AnthropicWriterRuntimeConfig,
 } from "../../config/providerRuntimeConfig.ts";
@@ -70,7 +72,7 @@ interface AnthropicRequestPayload {
         }
     >;
   }>;
-  temperature: number;
+  temperature?: number;
   max_tokens: number;
   stream?: boolean;
   tools?: typeof ANTHROPIC_ANALYST_TOOLS;
@@ -326,6 +328,47 @@ const extractToolCallsFromStreamEvents = (
   };
 };
 
+/**
+ * temperature only for models that accept it (current Claude models return 400
+ * for it), and max_tokens up to the model's own ceiling. Both are logged when
+ * they differ from the settings, so nothing changes silently.
+ */
+const samplingOptions = (
+  model: string,
+  config: AnthropicWriterRuntimeConfig,
+): Pick<AnthropicRequestPayload, "temperature" | "max_tokens"> => {
+  const ceiling = anthropicModelMaxOutputTokens(model);
+  if (config.maxOutputTokens > ceiling) {
+    console.warn(
+      `[anthropic] ${model} allows at most ${ceiling} output tokens; sending max_tokens ${ceiling} instead of the configured ${config.maxOutputTokens}.`,
+    );
+  }
+  return {
+    ...(anthropicModelAcceptsTemperature(model) ? { temperature: config.temperature } : {}),
+    max_tokens: Math.min(config.maxOutputTokens, ceiling),
+  };
+};
+
+const describeRefusal = (model: string, stopDetails: unknown): string => {
+  const details = asRecord(stopDetails);
+  const category = details && typeof details.category === "string" ? details.category : null;
+  const explanation = details && typeof details.explanation === "string" ? details.explanation : null;
+  return `${model} declined this request (stop_reason "refusal"${category ? `, category ${category}` : ""})${explanation ? `: ${explanation}` : "."}`;
+};
+
+const findStreamRefusal = (events: Array<Record<string, unknown>>): unknown | null => {
+  for (const event of events) {
+    if (event.type !== "message_delta") {
+      continue;
+    }
+    const delta = asRecord(event.delta);
+    if (delta?.stop_reason === "refusal") {
+      return delta.stop_details ?? event.stop_details ?? {};
+    }
+  }
+  return null;
+};
+
 export class AnthropicWriter
   implements WriterProvider<ContextSourceInput, WorkItemInput, NormalizedToolCall>
 {
@@ -363,8 +406,7 @@ export class AnthropicWriter
               content: [{ type: "text", text: prompt }],
             },
           ],
-          temperature: config.temperature,
-          max_tokens: config.maxOutputTokens,
+          ...samplingOptions(model, config),
         };
 
         const result = await this.executeRequest(payload, config.requestTimeoutMs);
@@ -449,8 +491,7 @@ export class AnthropicWriter
             messages: [{ role: "user", content }],
             tools: ANTHROPIC_ANALYST_TOOLS,
             tool_choice: { type: "auto" },
-            temperature: config.temperature,
-            max_tokens: config.maxOutputTokens,
+            ...samplingOptions(model, config),
             stream: true,
           };
 
@@ -524,8 +565,7 @@ export class AnthropicWriter
               content: [{ type: "text", text: prompt }],
             },
           ],
-          temperature: config.temperature,
-          max_tokens: config.maxOutputTokens,
+          ...samplingOptions(model, config),
         };
 
         const result = await this.executeRequest(payload, config.requestTimeoutMs);
@@ -614,6 +654,10 @@ export class AnthropicWriter
 
       if (isStream && response.body) {
         const streamEvents = await parseSseEvents(response.body);
+        const refusal = findStreamRefusal(streamEvents);
+        if (refusal !== null) {
+          throw new AnthropicHttpError(describeRefusal(payload.model, refusal), 422, false);
+        }
         return {
           streamEvents,
           truncated: isTruncatedStream(streamEvents),
@@ -621,6 +665,9 @@ export class AnthropicWriter
       }
 
       const body = (await response.json()) as Record<string, unknown>;
+      if (body.stop_reason === "refusal") {
+        throw new AnthropicHttpError(describeRefusal(payload.model, body.stop_details), 422, false);
+      }
       return {
         jsonResponse: body,
         truncated: body.stop_reason === "max_tokens",
